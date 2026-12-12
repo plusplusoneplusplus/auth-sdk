@@ -1,6 +1,6 @@
-# auth
+# auth-sdk
 
-Standalone, unpublished Rust crate providing the `auth` library and CLI. It has no Node dependency or application policy. Build with `cargo build --locked -p auth` from `packages/coc-native/rust/`; library-only consumers set `default-features = false` to drop the CLI.
+Standalone Rust crate (`auth`) providing an authentication library and CLI. It has no Node dependency or application policy. Build with `cargo build --locked`; library-only consumers set `default-features = false` to drop the CLI. Not yet on crates.io: depend on it by git tag, for example `auth = { git = "https://github.com/plusplusoneplusplus/auth-sdk", tag = "v0.1.0", default-features = false }`.
 
 | Module | Purpose |
 |--------|---------|
@@ -11,18 +11,6 @@ Standalone, unpublished Rust crate providing the `auth` library and CLI. It has 
 | `contracts`, `storage` | Shared `Account`, `Token`, `Secret`, `Clock`, `AuthError`; `CredentialStore`, `OsCredentialStore`, `AuthSdkCredentialStore` |
 
 New vendors get their own module on top of `oauth`, not a shared options object.
-
-## Node exports (via `coc-native`)
-
-| Export | Notes |
-|--------|-------|
-| `MicrosoftTokenProvider` | Long-lived provider; `source: 'oauth'` or `'azure-cli'`, `refresh: 'auto' \| 'never'` |
-| `MicrosoftOAuthSignIn` | One-shot `beginBrowser()`/`beginDevice()` then `wait()`; never opens a browser |
-| `exchangeMicrosoftRefreshToken` | One-shot refresh exchange; errors expose `status` and allowlisted `rejection` |
-| `readGitHubCredential` | One-shot `{token, host, login}` snapshot |
-| `acquireClaudeCredential` | One-shot Claude access token; refresh secrets stay native |
-
-Nothing instantiates these automatically. Each call or handle owns its cancellation; timeouts range 100..900,000 ms (default 30,000; sign-in 300,000). Errors are sanitized `AuthError` codes; raw provider messages are discarded. JavaScript token strings cannot be zeroized, so callers must never log or persist them.
 
 ## Contracts
 
@@ -41,7 +29,7 @@ Registrations, consent, and per-resource access (Graph, Teams MCP, IC3, ADO, Kus
 ## CLI
 
 ```sh
-cargo install --locked --path auth                    # from packages/coc-native/rust/
+cargo install --locked --git https://github.com/plusplusoneplusplus/auth-sdk
 auth microsoft login                                  # runs az login
 auth microsoft token --resource https://graph.microsoft.com
 ```
@@ -61,15 +49,16 @@ auth microsoft token azure-cli --namespace <ns> --account-id <cli-user> \
 
 Replace `device` with `browser` for a PKCE URL. Output is JSON Lines with secrets masked to the first and last eight characters (fully masked at 16 or fewer, and in URL queries). `--show-secrets` prints full values, which sign-in needs for usable URLs and codes; treat that output as secret. Other flags: `--force-refresh` (rejected with `never`), `--expiry-margin-seconds` (0-3600), `--timeout-ms`.
 
-The binary is not shipped in the npm package or desktop installer.
-
 ## Tests
 
 ```sh
-cargo test --locked -p auth
-cargo test --locked -p auth --no-default-features
-cargo test --locked -p coc-native --features napi/dyn-symbols auth::
-npm run test:run -w packages/coc-native -- test/auth.test.ts test/github-auth.test.ts test/oauth-refresh.test.ts test/claude-auth.test.ts
+cargo test --locked
+cargo test --locked --no-default-features
+scripts/ci.sh   # everything CI runs
 ```
 
 Tests use fake clocks, synthetic OAuth/JWKS, fake CLIs, and isolated stores. The ignored `isolated_os_store_fixture` and `isolated_macos_cli_keychain_fixture` tests touch real OS stores and run explicitly in CI.
+
+## License
+
+MIT

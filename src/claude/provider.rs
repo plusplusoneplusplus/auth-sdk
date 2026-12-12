@@ -435,7 +435,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "Explicit isolated CLI Keychain fixture"]
     async fn refreshed_keychain_is_json_through_security_cli() {
-        let service = format!("coc-claude-format-test-{}", std::process::id());
+        let service = format!("auth-sdk-claude-format-test-{}", std::process::id());
         let account = "dummy refresh fixture";
         use core_foundation::base::TCFType;
         use security_framework::os::macos::keychain::{CreateOptions, SecKeychain};

@@ -82,7 +82,7 @@ mod tests {
     #[test]
     fn rejects_other_platforms() {
         assert_eq!(
-            read("coc-test/fixture").err(),
+            read("auth-sdk-test/fixture").err(),
             Some("Windows Credential Manager is unavailable on this platform.")
         );
     }
@@ -94,7 +94,7 @@ mod tests {
             CredDeleteW, CredWriteW, CREDENTIALW, CRED_PERSIST_SESSION, CRED_TYPE_GENERIC,
         };
         let target = format!(
-            "coc-test/credential-{}-{}",
+            "auth-sdk-test/credential-{}-{}",
             std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         );
