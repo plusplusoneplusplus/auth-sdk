@@ -12,4 +12,4 @@ mod process;
 mod storage;
 
 pub use contracts::*;
-pub use storage::{AuthSdkCredentialStore, CredentialStore, OsCredentialStore};
+pub use storage::{credential_key, AuthSdkCredentialStore, CredentialStore, OsCredentialStore};

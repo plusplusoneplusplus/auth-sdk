@@ -1,12 +1,12 @@
 # auth-sdk
 
-Standalone Rust crate (`auth`) providing an authentication library and CLI. It has no Node dependency or application policy. Build with `cargo build --locked`; library-only consumers set `default-features = false` to drop the CLI. Not yet on crates.io: depend on it by git tag, for example `auth = { git = "https://github.com/plusplusoneplusplus/auth-sdk", tag = "v0.1.0", default-features = false }`.
+Standalone Rust crate (`auth`) providing an authentication library and CLI. It has no Node dependency or application policy. Build with `cargo build --locked`; library-only consumers set `default-features = false` to drop the CLI. Not yet on crates.io: depend on it by git tag, for example `auth = { git = "https://github.com/plusplusoneplusplus/auth-sdk", tag = "v0.2.0", default-features = false }`.
 
 | Module | Purpose |
 |--------|---------|
-| `auth::oauth` | Vendor-neutral OAuth: refresh exchange, bounded HTTP transport, advisory-lock coordination |
+| `auth::oauth` | Vendor-neutral OAuth: refresh exchange, RFC 8628 device authorization, bounded HTTP transport, advisory-lock coordination |
 | `auth::microsoft` | Microsoft OAuth (public, US Gov, China clouds), browser/device sign-in, Azure CLI acquisition |
-| `auth::github` | Reads an explicitly selected Copilot CLI or GitHub CLI credential |
+| `auth::github` | Device-flow sign-in for a caller-owned OAuth app or GitHub App; reads an explicitly selected Copilot CLI or GitHub CLI credential |
 | `auth::claude` | Reads, refreshes, and persists Claude Code OAuth credentials |
 | `contracts`, `storage` | Shared `Account`, `Token`, `Secret`, `Clock`, `AuthError`; `CredentialStore`, `OsCredentialStore`, `AuthSdkCredentialStore` |
 
@@ -18,7 +18,9 @@ New vendors get their own module on top of `oauth`, not a shared options object.
 
 Lifecycle: a token is usable while `expiresAt > now + margin` (default 60 s). `never` allows the initial noninteractive acquisition but no renewal (`RefreshDisabled`). `invalidate()` clears caches, `deleteCredentials()` deletes the stored OAuth credential (not the server grant), `dispose()` cancels work. Concurrent matching operations share results; cancelling one waiter does not cancel another provider.
 
-**GitHub.** The host resolves the config path (including `COPILOT_HOME`). Lookup: `authTokens[host:login:github].token`, `authTokens[host:login].token`, `copilotTokens[host:login]`. Only an absent or empty file token allows OS lookup (Windows Credential Manager or macOS Keychain service `copilot-cli`); Linux is file-only. `gh auth token --hostname --user` runs with token env vars removed. 10 s deadline, 16 KiB output cap. No login, refresh, or persistence.
+**GitHub.** The host resolves the config path (including `COPILOT_HOME`). Lookup: `authTokens[host:login:github].token`, `authTokens[host:login].token`, `copilotTokens[host:login]`. Only an absent or empty file token allows OS lookup (Windows Credential Manager or macOS Keychain service `copilot-cli`); Linux is file-only. `gh auth token --hostname --user` runs with token env vars removed. 10 s deadline, 16 KiB output cap. Imports never log in, refresh, or persist.
+
+`GitHubDeviceSignIn` runs the device flow against `https://<host>/login/device/code` with the caller's client ID (scopes empty for GitHub Apps). It only accepts a verification URI on the same host, honours `slow_down`, and returns the token without storing it. Callers that persist it use `AuthSdkCredentialStore` with a key from `credential_key(&[...])`.
 
 **Claude.** Sources in order: an explicit credentials file (exclusive when set, e.g. `$CLAUDE_CREDENTIALS_FILE`), `~/.claude/.credentials.json`, then macOS Keychain `Claude Code-credentials` via `/usr/bin/security`. `acquire_token` pins the source, takes its advisory lock, re-reads, and refreshes only if still within the 5-minute margin (or `force_refresh`). Rotated tokens are saved to the same source before being returned; Keychain failures never redirect to a file, sibling JSON keys survive, and an external token replacement returns `AccountMismatch`. A failed save never returns the rotated token. External writers such as the Claude CLI do not share the lock.
 

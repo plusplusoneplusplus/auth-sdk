@@ -83,6 +83,8 @@ impl HttpTransport for ReqwestTransport {
         let client = build_client()?;
         let request =
             if let Some(form) = form { client.post(url).form(form) } else { client.get(url) };
+        // GitHub's OAuth endpoints answer form-encoded unless JSON is requested.
+        let request = request.header("Accept", "application/json");
         let response = request.send().await.map_err(|e| {
             AuthError::new(if e.is_timeout() {
                 ErrorCode::TimedOut
