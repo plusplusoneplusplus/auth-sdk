@@ -27,7 +27,9 @@ impl Fixture {
             credentials_file: None,
             skip_keychain: Some(true),
             force_refresh: None,
-            timeout_ms: Some(100),
+            // Generous: tests that expect success must not race a loaded CI runner.
+            // Tests about the deadline set their own short budget.
+            timeout_ms: Some(10_000),
         }
     }
     fn write(&self) {
@@ -173,7 +175,11 @@ async fn cancellation_and_timeout_drop_exchange_and_leave_other_requests_usable(
     for cancelled in [true, false] {
         let f = Fixture::new();
         f.write();
-        let request = NativeClaudeCredentialRequest::new(f.options()).unwrap();
+        let mut options = f.options();
+        // Once the exchange is sent, cancellation waits for it or the deadline (spec CL-7),
+        // so the cancelled run needs only enough budget to reach dispatch.
+        options.timeout_ms = Some(if cancelled { 1_000 } else { 100 });
+        let request = NativeClaudeCredentialRequest::new(options).unwrap();
         let mut http = Http::new();
         http.pending = true;
         let http = Arc::new(http);
@@ -186,9 +192,14 @@ async fn cancellation_and_timeout_drop_exchange_and_leave_other_requests_usable(
             ),
             async {
                 if cancelled {
-                    while http.calls.load(Ordering::SeqCst) == 0 {
-                        tokio::task::yield_now().await;
-                    }
+                    let dispatched = async {
+                        while http.calls.load(Ordering::SeqCst) == 0 {
+                            tokio::task::yield_now().await;
+                        }
+                    };
+                    tokio::time::timeout(Duration::from_secs(5), dispatched)
+                        .await
+                        .expect("the exchange is dispatched");
                     request.cancel();
                 }
             },

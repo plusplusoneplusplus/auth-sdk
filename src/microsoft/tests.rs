@@ -1447,3 +1447,6 @@ async fn cancellation_kills_cli_descendants_before_they_can_publish() {
     tokio::time::sleep(Duration::from_millis(if cfg!(windows) { 2500 } else { 1200 })).await;
     assert!(!marker.exists());
 }
+
+#[path = "provider_model.rs"]
+mod provider_model;

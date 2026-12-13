@@ -23,6 +23,8 @@ jobs:
   check:
     name: check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # A hung test must fail the run, not hold a runner for the 6-hour default.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -56,6 +58,7 @@ jobs:
           cargo audit
 
   kani:
+    timeout-minutes: 30
     # Proves auth-core (spec/README.md, "Proved core"). About 5 minutes.
     runs-on: ubuntu-latest
     steps:

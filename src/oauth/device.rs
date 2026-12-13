@@ -3,7 +3,7 @@
 //! Vendor modules supply endpoints and validate the verification URI host; this
 //! module owns the wire format, polling cadence, and error mapping.
 
-use super::http::{Form, HttpTransport};
+use super::http::{Form, HttpResponse, HttpTransport};
 use crate::{contracts::fail, AuthError, Clock, ErrorCode, Result, Secret};
 use serde::Deserialize;
 use std::time::Duration;
@@ -125,6 +125,7 @@ pub async fn poll_device_token(
     cancel: &CancellationToken,
 ) -> Result<DeviceTokenResponse> {
     let mut interval = authorization.interval;
+    let mut transient = 0;
     loop {
         tokio::select! {
             biased;
@@ -139,39 +140,85 @@ pub async fn poll_device_token(
             ("grant_type".into(), GRANT.into()),
             ("device_code".into(), authorization.device_code.expose().to_owned()),
         ]);
-        let output = http.request(endpoint, Some(&form)).await?;
-        let body = output.body.expose();
-        let pending: Pending = serde_json::from_str(body)
-            .map_err(|_| AuthError::new(ErrorCode::InvalidTokenResponse))?;
-        match pending.error.as_deref() {
-            None if output.status == 200 => {
-                let token: DeviceTokenResponse = serde_json::from_str(body)
-                    .map_err(|_| AuthError::new(ErrorCode::InvalidTokenResponse))?;
-                if token.access_token.expose().is_empty()
-                    || token
-                        .token_type
-                        .as_deref()
-                        .is_some_and(|t| !t.eq_ignore_ascii_case("bearer"))
-                {
-                    return fail(ErrorCode::InvalidTokenResponse);
-                }
-                return Ok(token);
-            }
-            None => return fail(ErrorCode::InvalidTokenResponse),
-            Some("authorization_pending") => {}
-            Some("slow_down") => {
+        let output = http.request(endpoint, Some(&form)).await;
+        match classify_poll(output) {
+            Poll::Token(token) => return Ok(token),
+            Poll::Pending => transient = 0,
+            Poll::SlowDown(named) => {
+                transient = 0;
                 // RFC 8628 3.5 (spec DV-1): add five seconds; a larger server-named
                 // interval wins, a smaller one never shortens the wait.
-                interval = Duration::from_secs(auth_core::slow_down_interval(
-                    interval.as_secs(),
-                    pending.interval,
-                ));
+                interval =
+                    Duration::from_secs(auth_core::slow_down_interval(interval.as_secs(), named));
             }
-            Some("expired_token") => return fail(ErrorCode::TokenExpired),
-            Some("access_denied") | Some("authorization_declined") => {
-                return fail(ErrorCode::AccessDenied)
+            Poll::Transient(error) => {
+                transient += 1;
+                if transient > MAX_TRANSIENT {
+                    return Err(error);
+                }
             }
-            Some(_) => return fail(ErrorCode::InvalidTokenResponse),
+            Poll::Fail(code) => return fail(code),
         }
     }
 }
+
+/// Consecutive transient poll failures tolerated before giving up (spec DV-3).
+const MAX_TRANSIENT: u32 = 3;
+
+pub(crate) enum Poll {
+    Token(DeviceTokenResponse),
+    Pending,
+    SlowDown(Option<u64>),
+    Transient(AuthError),
+    Fail(ErrorCode),
+}
+
+/// Spec DV-2, DV-3: one poll response. Pending responses come as 200 with an `error`
+/// (GitHub) or 400 (Microsoft, RFC 8628). A transport error, or a 5xx without a readable
+/// `error`, is transient.
+pub(crate) fn classify_poll(output: Result<HttpResponse>) -> Poll {
+    let output = match output {
+        Ok(output) => output,
+        Err(error) if matches!(error.code, ErrorCode::Cancelled | ErrorCode::Disposed) => {
+            return Poll::Fail(error.code)
+        }
+        Err(error) => return Poll::Transient(error),
+    };
+    let body = output.body.expose();
+    let Ok(pending) = serde_json::from_str::<Pending>(body) else {
+        return if output.status >= 500 {
+            Poll::Transient(AuthError::new(ErrorCode::InvalidTokenResponse))
+        } else {
+            Poll::Fail(ErrorCode::InvalidTokenResponse)
+        };
+    };
+    match pending.error.as_deref() {
+        None if output.status == 200 => match serde_json::from_str::<DeviceTokenResponse>(body) {
+            Ok(token)
+                if !token.access_token.expose().is_empty()
+                    && token
+                        .token_type
+                        .as_deref()
+                        .is_none_or(|t| t.eq_ignore_ascii_case("bearer")) =>
+            {
+                Poll::Token(token)
+            }
+            _ => Poll::Fail(ErrorCode::InvalidTokenResponse),
+        },
+        None if output.status >= 500 => {
+            Poll::Transient(AuthError::new(ErrorCode::InvalidTokenResponse))
+        }
+        None => Poll::Fail(ErrorCode::InvalidTokenResponse),
+        Some("authorization_pending") => Poll::Pending,
+        Some("slow_down") => Poll::SlowDown(pending.interval),
+        Some("expired_token") => Poll::Fail(ErrorCode::TokenExpired),
+        Some("access_denied") | Some("authorization_declined") => {
+            Poll::Fail(ErrorCode::AccessDenied)
+        }
+        Some(_) => Poll::Fail(ErrorCode::InvalidTokenResponse),
+    }
+}
+
+#[cfg(test)]
+#[path = "device_conformance.rs"]
+mod conformance;

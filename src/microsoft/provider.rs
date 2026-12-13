@@ -40,6 +40,9 @@ pub(crate) fn default_dependencies() -> Arc<Dependencies> {
 struct Acquisition {
     generation: u64,
     result: Option<Result<Token>>,
+    /// The last token acquired before a failed one (spec MS-4): callers that never asked for
+    /// a new token keep using it while it is valid.
+    previous: Option<Token>,
 }
 struct Shared {
     state: AsyncMutex<Acquisition>,
@@ -55,7 +58,7 @@ fn shared(key: String) -> Arc<Shared> {
         return state;
     }
     let value = Arc::new(Shared {
-        state: AsyncMutex::new(Acquisition { generation: 0, result: None }),
+        state: AsyncMutex::new(Acquisition { generation: 0, result: None, previous: None }),
         generation: std::sync::atomic::AtomicU64::new(0),
     });
     registry.insert(key, Arc::downgrade(&value));
@@ -99,7 +102,11 @@ impl MicrosoftTokenProvider {
             // Active identity is resolved lazily. Never share tokens before its trust domain is pinned.
             shared: if active_cli {
                 Arc::new(Shared {
-                    state: AsyncMutex::new(Acquisition { generation: 0, result: None }),
+                    state: AsyncMutex::new(Acquisition {
+                        generation: 0,
+                        result: None,
+                        previous: None,
+                    }),
                     generation: std::sync::atomic::AtomicU64::new(0),
                 })
             } else {
@@ -130,7 +137,9 @@ impl MicrosoftTokenProvider {
                         .is_some_and(|pinned| !cli::same_selection(pinned, &selection))
                     {
                         instance.cache = None;
-                        self.shared.state.lock().await.result = None;
+                        let mut shared = self.shared.state.lock().await;
+                        shared.result = None;
+                        shared.previous = None;
                         return fail(ErrorCode::AccountMismatch);
                     }
                     instance.selection = Some(selection);
@@ -167,16 +176,22 @@ impl MicrosoftTokenProvider {
                             })?;
                             return Ok(token);
                         }
-                        Err(error) => return Err(error.clone()),
+                        Err(error) if force_refresh => return Err(error.clone()),
+                        Err(error) if !self.usable(shared.previous.as_ref()) => {
+                            return Err(error.clone())
+                        }
                         _ => {}
                     }
                 }
             }
             if !force_refresh {
-                if let Some(Ok(token)) = &shared.result {
-                    if token
-                        .valid(self.dependencies.clock.now_ms(), self.options.expiry_margin_seconds)
-                    {
+                let usable = match &shared.result {
+                    Some(Ok(token)) => Some(token),
+                    Some(Err(_)) => shared.previous.as_ref(),
+                    None => None,
+                };
+                if let Some(token) = usable {
+                    if self.usable(Some(token)) {
                         let token = token.clone();
                         self.life.publish(|| {
                             instance.cache = Some(token.clone());
@@ -233,6 +248,12 @@ impl MicrosoftTokenProvider {
             self.life.publish(|| {
                 crate::contracts::checkpoint(cancel, deadline)?;
                 shared.generation += 1;
+                shared.previous = match (&result, shared.result.take()) {
+                    (Ok(_), _) => None,
+                    (Err(_), Some(Ok(token))) => Some(token),
+                    (Err(_), Some(Err(_))) => shared.previous.take(),
+                    (Err(_), None) => None,
+                };
                 shared.result = Some(result.clone());
                 self.shared
                     .generation
@@ -260,6 +281,7 @@ impl MicrosoftTokenProvider {
         self.life.publish(|| {
             instance.cache = None;
             shared.result = None;
+            shared.previous = None;
             Ok(())
         })
     }
@@ -288,7 +310,14 @@ impl MicrosoftTokenProvider {
         }
         if let Ok(mut shared) = self.shared.state.try_lock() {
             shared.result = None;
+            shared.previous = None;
         }
+    }
+
+    fn usable(&self, token: Option<&Token>) -> bool {
+        token.is_some_and(|t| {
+            t.valid(self.dependencies.clock.now_ms(), self.options.expiry_margin_seconds)
+        })
     }
 
     pub fn ensure_active(&self) -> Result<()> {

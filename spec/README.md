@@ -8,7 +8,9 @@ Code that changes a rule must change the spec in the same pull request.
 | [identity.md](identity.md) | `ID` | Microsoft OpenID Connect discovery and ID token verification |
 | [storage.md](storage.md) | `ST` | Credential keys, stored record layouts, lock files, OS stores |
 | [claude-refresh.md](claude-refresh.md) | `CL` | Claude Code credential acquisition with rotating refresh tokens |
+| [microsoft-provider.md](microsoft-provider.md) | `MS` | Microsoft token provider single flight and shared results |
 | [device.md](device.md) | `DV` | RFC 8628 device authorization polling |
+| [callback.md](callback.md) | `CB` | Loopback sign-in callback and PKCE |
 | [oauth.md](oauth.md) | `OA` | Token endpoint responses: error mapping and field limits |
 
 ## How rules are checked
@@ -19,7 +21,7 @@ Every rule is pinned by at least one test, at one of three strengths:
 |----------|---------|-------|
 | Vector | Fixed inputs with expected outputs, written outside the code under test (RFC examples, literals computed with Python) | `*_conformance.rs`, `*_golden.rs` |
 | Scenario | A hand-written sequence against fakes (HTTP, store, clock, CLI) | module `tests` |
-| Model | Random operation sequences against a reference model, shrunk on failure | `src/claude/provider_model.rs` |
+| Model | Random operation sequences against a reference model, shrunk on failure | `src/claude/provider_model.rs`, `src/microsoft/provider_model.rs` |
 | Proof | A Kani harness that checks the property for every input in its bounds | `core/src/proofs.rs` |
 
 A test names the rules it pins in a comment: `// spec: ID-5` (several: `// spec: ST-1, ST-2`).
