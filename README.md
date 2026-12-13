@@ -51,6 +51,23 @@ auth microsoft token azure-cli --namespace <ns> --account-id <cli-user> \
 
 Replace `device` with `browser` for a PKCE URL. Output is JSON Lines with secrets masked to the first and last eight characters (fully masked at 16 or fewer, and in URL queries). `--show-secrets` prints full values, which sign-in needs for usable URLs and codes; treat that output as secret. Other flags: `--force-refresh` (rejected with `never`), `--expiry-margin-seconds` (0-3600), `--timeout-ms`.
 
+## Node bindings
+
+`node/` holds the N-API bindings: the `auth-node` crate (Microsoft OAuth
+sign-in and token providers, refresh-token exchange, Claude and GitHub
+credentials) and a TypeScript wrapper over it.
+
+```sh
+cd node
+npm ci
+npm run build:native   # builds auth-node.<triple>.node and src/native-bindings.ts
+npm test
+```
+
+An app that links several SDKs' bindings into one addon depends on the
+`auth-node` crate as an rlib, calls `auth_node::link()` so the linker keeps
+it, and passes its loaded module to `configureNativeAddon()`.
+
 ## Tests
 
 ```sh

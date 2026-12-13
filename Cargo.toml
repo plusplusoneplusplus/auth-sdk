@@ -1,3 +1,8 @@
+[workspace]
+# The SDK itself (this package) and its N-API bindings (node/).
+members = [".", "node"]
+resolver = "2"
+
 [package]
 name = "auth"
 version = "0.2.0"
