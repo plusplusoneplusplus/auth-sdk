@@ -37,6 +37,12 @@ impl AuthSdkCredentialStore {
     }
 }
 
+/// Builds an `auth-sdk:v1:<sha256>` key for [`AuthSdkCredentialStore`] from caller-chosen
+/// parts (for example a namespace, provider, and account). Parts are length-prefixed.
+pub fn credential_key(parts: &[&str]) -> String {
+    format!("auth-sdk:v1:{}", crate::contracts::hash(parts))
+}
+
 fn validate_sdk_key(key: &str) -> Result<()> {
     if !key.starts_with("auth-sdk:v1:")
         || key.len() != 76
