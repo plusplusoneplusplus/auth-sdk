@@ -1,0 +1,28 @@
+[package]
+name = "auth-node"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/plusplusoneplusplus/auth-sdk"
+publish = false
+description = "N-API bindings for the auth SDK: Microsoft, Claude and GitHub credentials and OAuth refresh"
+
+[lib]
+# rlib: a host addon links these bindings into its own .node file.
+# cdylib: this repository's own addon, for the Node tests.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+auth = { path = "..", default-features = false }
+async-trait = "0.1"
+napi = { version = "3", default-features = false, features = ["napi5", "tokio_rt"] }
+napi-derive = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+tokio-util = "0.7"
+
+[build-dependencies]
+napi-build = "2"
+
+[dev-dependencies]
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }

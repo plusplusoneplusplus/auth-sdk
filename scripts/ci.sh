@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The CI gate for this crate: formatting, clippy, tests with and without the
-# CLI, and the isolated OS credential store fixture. Run it from the repo root.
+# CLI, the N-API bindings' Rust tests, and the isolated OS credential store
+# fixture. The bindings' Node tests run in scripts/ci-node.sh. Run it from the repo root.
 set -euo pipefail
 
 # Git Bash puts its own MSYS perl first on Windows, and vendored OpenSSL's
@@ -16,10 +17,16 @@ cargo fmt --all -- --check
 step "Lint"
 cargo clippy --locked --all-targets -- -D warnings
 cargo clippy --locked --no-default-features --all-targets -- -D warnings
+cargo clippy --locked -p auth-node --all-targets -- -D warnings
 
 step "Tests, with and without the CLI"
 cargo test --locked
 cargo test --locked --no-default-features
+
+step "N-API binding tests (Rust)"
+# A napi crate's test binary has no Node to link against; dyn-symbols loads
+# the napi_* symbols at run time instead.
+cargo test --locked -p auth-node --features napi/dyn-symbols
 
 step "Isolated OS credential store"
 if [ "${RUNNER_OS:-}" = Linux ]; then
