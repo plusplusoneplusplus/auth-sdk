@@ -95,7 +95,7 @@ pub struct Token {
 
 impl Token {
     pub fn valid(&self, now: u64, margin_seconds: u64) -> bool {
-        self.expires_at > now.saturating_add(margin_seconds.saturating_mul(1000))
+        auth_core::token_valid(self.expires_at, now, margin_seconds.saturating_mul(1000))
     }
 }
 
@@ -186,10 +186,6 @@ pub(crate) fn checkpoint(cancel: &CancellationToken, deadline: tokio::time::Inst
 /// Length-prefixed SHA-256 digest of multiple parts, preventing delimiter collisions.
 pub(crate) fn hash(parts: &[&str]) -> String {
     use sha2::{Digest, Sha256};
-    let mut digest = Sha256::new();
-    for part in parts {
-        digest.update((part.len() as u64).to_be_bytes());
-        digest.update(part.as_bytes());
-    }
-    format!("{:x}", digest.finalize())
+    let parts: Vec<&[u8]> = parts.iter().map(|part| part.as_bytes()).collect();
+    format!("{:x}", Sha256::digest(auth_core::length_prefixed(&parts)))
 }

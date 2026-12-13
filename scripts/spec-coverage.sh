@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 rules=$(grep -ohE '\*\*[A-Z]{2}-[0-9]+\*\*' spec/*.md | tr -d '*' | sort -u)
-cited=$(grep -rhoE 'spec: [A-Z]{2}-[0-9]+(, [A-Z]{2}-[0-9]+)*' src tests node/src \
+cited=$(grep -rhoE 'spec: [A-Z]{2}-[0-9]+(, [A-Z]{2}-[0-9]+)*' src tests core/src node/src \
     | sed 's/^spec: //' | tr ',' '\n' | tr -d ' ' | sort -u)
 
 status=0

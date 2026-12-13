@@ -82,14 +82,7 @@ pub struct ProviderOptions {
 }
 
 pub(crate) fn guid(value: &str) -> bool {
-    value.len() == 36
-        && value.bytes().enumerate().all(|(i, b)| {
-            if [8, 13, 18, 23].contains(&i) {
-                b == b'-'
-            } else {
-                b.is_ascii_hexdigit()
-            }
-        })
+    auth_core::guid(value.as_bytes())
 }
 
 pub(crate) fn text(value: &str, max: usize) -> bool {

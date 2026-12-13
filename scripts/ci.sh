@@ -21,9 +21,11 @@ step "Lint"
 cargo clippy --locked --all-targets -- -D warnings
 cargo clippy --locked --no-default-features --all-targets -- -D warnings
 cargo clippy --locked -p auth-node --all-targets -- -D warnings
+cargo clippy --locked -p auth-core --all-targets -- -D warnings
 
 step "Tests, with and without the CLI"
 cargo test --locked
+cargo test --locked -p auth-core
 cargo test --locked --no-default-features
 
 step "N-API binding tests (Rust)"

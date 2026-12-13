@@ -49,17 +49,13 @@ pub(crate) fn read_credential(
     expected: &Account,
 ) -> Result<Secret> {
     let value = store.read(key)?.ok_or_else(|| AuthError::new(ErrorCode::InteractionRequired))?;
-    let mut parts = value.expose().splitn(4, '\n');
-    if parts.next() != Some("v1")
-        || parts.next() != Some(&expected.tenant.to_ascii_lowercase())
-        || parts.next() != Some(&expected.id.to_ascii_lowercase())
-    {
-        return fail(ErrorCode::StorageFailed);
-    }
-    let secret = parts
-        .next()
-        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
-        .ok_or_else(|| AuthError::new(ErrorCode::StorageFailed))?;
+    let secret = auth_core::decode_record(
+        value.expose().as_bytes(),
+        expected.tenant.as_bytes(),
+        expected.id.as_bytes(),
+    )
+    .and_then(|secret| std::str::from_utf8(secret).ok())
+    .ok_or_else(|| AuthError::new(ErrorCode::StorageFailed))?;
     Ok(Secret::new(secret.to_owned()))
 }
 
@@ -72,15 +68,14 @@ pub(crate) fn persist(
     cancel: &tokio_util::sync::CancellationToken,
     deadline: tokio::time::Instant,
 ) -> Result<()> {
-    if refresh.expose().is_empty() || refresh.expose().chars().any(char::is_control) {
-        return fail(ErrorCode::InvalidTokenResponse);
-    }
-    let value = Secret::new(format!(
-        "v1\n{}\n{}\n{}",
-        account.tenant.to_ascii_lowercase(),
-        account.id.to_ascii_lowercase(),
-        refresh.expose()
-    ));
+    let value = auth_core::encode_record(
+        account.tenant.as_bytes(),
+        account.id.as_bytes(),
+        refresh.expose().as_bytes(),
+    )
+    .and_then(|bytes| String::from_utf8(bytes).ok())
+    .map(Secret::new)
+    .ok_or_else(|| AuthError::new(ErrorCode::InvalidTokenResponse))?;
     life.publish(|| {
         crate::contracts::checkpoint(cancel, deadline)?;
         store.write(key, &value)

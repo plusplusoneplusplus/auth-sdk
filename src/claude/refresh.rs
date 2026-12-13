@@ -230,12 +230,12 @@ pub fn is_expired(expires_at: u64) -> bool {
 /// CL-2 at an explicit time: `now + margin >= expires_at`, saturating so a clock near
 /// `u64::MAX` reads as expired instead of wrapping to "fresh".
 pub fn is_expired_at(expires_at: u64, now_ms: u64) -> bool {
-    now_ms.saturating_add(EXPIRY_MARGIN_MS) >= expires_at
+    !auth_core::token_valid(expires_at, now_ms, EXPIRY_MARGIN_MS)
 }
 
 /// Absolute expiry for a validated `expires_in` (1..=604800 s), saturating at `u64::MAX`.
 pub(crate) fn absolute_expiry(now_ms: u64, expires_in: u64) -> u64 {
-    now_ms.saturating_add(expires_in.saturating_mul(1000))
+    auth_core::absolute_expiry(now_ms, expires_in)
 }
 
 #[cfg(test)]
