@@ -9,6 +9,7 @@ Code that changes a rule must change the spec in the same pull request.
 | [storage.md](storage.md) | `ST` | Credential keys, stored record layouts, lock files, OS stores |
 | [claude-refresh.md](claude-refresh.md) | `CL` | Claude Code credential acquisition with rotating refresh tokens |
 | [device.md](device.md) | `DV` | RFC 8628 device authorization polling |
+| [oauth.md](oauth.md) | `OA` | Token endpoint responses: error mapping and field limits |
 
 ## How rules are checked
 

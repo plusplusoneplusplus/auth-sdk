@@ -52,52 +52,86 @@ impl std::fmt::Display for OAuthRefreshError {
 
 impl std::error::Error for OAuthRefreshError {}
 
-/// Parses a token endpoint response body. Validates field ranges and types.
+/// Spec OA-1: the token endpoint's `error` value mapped to an SDK code and, where a cache
+/// owner must act on it, a rejection kind. Unknown values are `InvalidTokenResponse`.
+pub(crate) fn classify_error(error: &str) -> (ErrorCode, Option<OAuthRefreshRejection>) {
+    match error {
+        "invalid_grant" => {
+            (ErrorCode::InteractionRequired, Some(OAuthRefreshRejection::InvalidGrant))
+        }
+        "interaction_required" => {
+            (ErrorCode::InteractionRequired, Some(OAuthRefreshRejection::InteractionRequired))
+        }
+        "consent_required" => {
+            (ErrorCode::InteractionRequired, Some(OAuthRefreshRejection::ConsentRequired))
+        }
+        "login_required" => (ErrorCode::InteractionRequired, None),
+        "access_denied" | "authorization_declined" => (ErrorCode::AccessDenied, None),
+        "expired_token" => (ErrorCode::TokenExpired, None),
+        _ => (ErrorCode::InvalidTokenResponse, None),
+    }
+}
+
+/// Spec OA-1, OA-2: a non-200 response. Only the `error` value is read; the status is kept;
+/// a body without a string `error` is `InvalidTokenResponse`.
+pub(crate) fn error_response(body: &str, status: u16) -> OAuthRefreshError {
+    #[derive(Deserialize)]
+    struct Failure {
+        error: String,
+    }
+    let (code, rejection) = serde_json::from_str::<Failure>(body)
+        .map(|failure| classify_error(&failure.error))
+        .unwrap_or((ErrorCode::InvalidTokenResponse, None));
+    OAuthRefreshError { error: AuthError::new(code), status: Some(status), rejection }
+}
+
+/// Largest accepted token, in bytes.
+pub(crate) const MAX_TOKEN_BYTES: usize = 1024 * 1024;
+/// Largest accepted `expires_in`, in seconds (7 days).
+pub(crate) const MAX_EXPIRES_IN_S: u64 = 604_800;
+/// Largest accepted `scope`, in bytes.
+pub(crate) const MAX_SCOPE_BYTES: usize = 16_384;
+
+/// Spec OA-3: field limits shared by every vendor's success response.
+pub(crate) fn success_fields_valid(
+    access_token: &str,
+    token_type: Option<&str>,
+    expires_in: u64,
+    scope: Option<&str>,
+    refresh_token: Option<&str>,
+) -> bool {
+    !access_token.is_empty()
+        && access_token.len() <= MAX_TOKEN_BYTES
+        && !access_token.chars().any(char::is_whitespace)
+        && token_type.is_none_or(|t| t.eq_ignore_ascii_case("bearer"))
+        && (1..=MAX_EXPIRES_IN_S).contains(&expires_in)
+        && scope.is_none_or(|s| s.len() <= MAX_SCOPE_BYTES && !s.chars().any(char::is_control))
+        && refresh_token.is_none_or(|r| {
+            !r.is_empty() && r.len() <= MAX_TOKEN_BYTES && !r.chars().any(char::is_control)
+        })
+}
+
+/// Parses a standard OAuth token endpoint response (spec OA-1 to OA-3). `token_type` is
+/// required here; the status is kept on every error.
 pub fn parse_token_response(
     body: &str,
     status: u16,
 ) -> std::result::Result<OAuthRefreshResponse, OAuthRefreshError> {
+    let invalid = || {
+        OAuthRefreshError::from(AuthError::new(ErrorCode::InvalidTokenResponse)).with_status(status)
+    };
     if status != 200 {
-        #[derive(Deserialize)]
-        struct Failure {
-            error: String,
-        }
-        let error = serde_json::from_str::<Failure>(body)
-            .map_err(|_| AuthError::new(ErrorCode::InvalidTokenResponse))?;
-        let rejection = match error.error.as_str() {
-            "invalid_grant" => Some(OAuthRefreshRejection::InvalidGrant),
-            "interaction_required" => Some(OAuthRefreshRejection::InteractionRequired),
-            "consent_required" => Some(OAuthRefreshRejection::ConsentRequired),
-            _ => None,
-        };
-        let code = match error.error.as_str() {
-            "invalid_grant" | "interaction_required" | "login_required" | "consent_required" => {
-                ErrorCode::InteractionRequired
-            }
-            "access_denied" | "authorization_declined" => ErrorCode::AccessDenied,
-            "expired_token" => ErrorCode::TokenExpired,
-            _ => ErrorCode::InvalidTokenResponse,
-        };
-        return Err(OAuthRefreshError {
-            error: AuthError::new(code),
-            status: Some(status),
-            rejection,
-        });
+        return Err(error_response(body, status));
     }
-    let response: OAuthRefreshResponse =
-        serde_json::from_str(body).map_err(|_| AuthError::new(ErrorCode::InvalidTokenResponse))?;
-    if response.access_token.expose().is_empty()
-        || response.access_token.expose().len() > 1024 * 1024
-        || response.access_token.expose().chars().any(char::is_whitespace)
-        || !response.token_type.eq_ignore_ascii_case("bearer")
-        || response.expires_in == 0
-        || response.expires_in > 604800
-        || response
-            .scope
-            .as_ref()
-            .is_some_and(|s| s.len() > 16384 || s.chars().any(char::is_control))
-    {
-        return Err(AuthError::new(ErrorCode::InvalidTokenResponse).into());
+    let response: OAuthRefreshResponse = serde_json::from_str(body).map_err(|_| invalid())?;
+    if !success_fields_valid(
+        response.access_token.expose(),
+        Some(&response.token_type),
+        response.expires_in,
+        response.scope.as_deref(),
+        response.refresh_token.as_ref().map(Secret::expose),
+    ) {
+        return Err(invalid());
     }
     Ok(response)
 }
@@ -144,16 +178,11 @@ pub async fn exchange_refresh_token(
     };
     crate::contracts::checkpoint(cancel, deadline)?;
     let output = output?;
-    let response = parse_token_response(output.body.expose(), output.status)
-        .map_err(|error| error.with_status(output.status))?;
-    if response.refresh_token.as_ref().is_some_and(|secret| {
-        secret.expose().is_empty()
-            || secret.expose().len() > 1024 * 1024
-            || secret.expose().chars().any(char::is_control)
-    }) {
-        return Err(OAuthRefreshError::from(AuthError::new(ErrorCode::InvalidTokenResponse))
-            .with_status(output.status));
-    }
+    let response = parse_token_response(output.body.expose(), output.status)?;
     crate::contracts::checkpoint(cancel, deadline)?;
     Ok(response)
 }
+
+#[cfg(test)]
+#[path = "exchange_conformance.rs"]
+mod conformance;
