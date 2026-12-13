@@ -1,6 +1,5 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use super::credentials::CREDENTIALS_FILE;
 use super::refresh::ClaudeRefreshResponse;
 
 /// Fields to persist into the `claudeAiOauth` section of the credentials JSON.
@@ -26,67 +25,6 @@ impl<'a> From<&'a ClaudeRefreshResponse> for PersistFields<'a> {
             rate_limit_tier: None,
         }
     }
-}
-
-/// Result of a [`persist_credentials`] call.
-pub struct PersistResult {
-    /// `true` when the credentials were durably written to at least one backend.
-    pub success: bool,
-    /// Warning message when a non-primary backend was used (e.g. plaintext fallback).
-    pub warning: Option<String>,
-}
-
-/// Where to persist the credentials.
-pub struct PersistTarget {
-    /// Home directory for locating `~/.claude/.credentials.json`.
-    pub home_dir: PathBuf,
-    /// When `true`, skip the macOS Keychain and persist only to the file.
-    pub skip_keychain: bool,
-}
-
-/// Persists refreshed Claude credentials back to the credential store.
-///
-/// The write is a read-modify-write: the existing JSON is read, only the
-/// `claudeAiOauth` section is updated, and sibling keys like `mcpOAuth`
-/// are preserved. The result is written back to the same source.
-///
-/// ## Write priority (macOS)
-///
-/// 1. **Keychain** — primary. If the write succeeds, any stale plaintext file
-///    is left alone (the CLI deletes it, but we don't to avoid races).
-/// 2. **File** — fallback. Used when Keychain is unavailable, locked, or
-///    `skip_keychain` is set.
-///
-/// ## Write priority (Linux / Windows)
-///
-/// File-only: writes to `~/.claude/.credentials.json` with mode `0o600`.
-pub async fn persist_credentials(
-    fields: &PersistFields<'_>,
-    target: &PersistTarget,
-) -> PersistResult {
-    let existing_json = read_existing_json(target);
-    let merged = merge_fields(&existing_json, fields);
-    // Keep Keychain values readable as JSON through the Claude CLI's security -w.
-    let json_str = match serde_json::to_string(&merged) {
-        Ok(s) => s,
-        Err(_) => return PersistResult { success: false, warning: None },
-    };
-
-    if !target.skip_keychain {
-        if let Some(result) = try_write_keychain(&json_str).await {
-            return result;
-        }
-    }
-
-    write_file(&target.home_dir, &json_str)
-}
-
-fn read_existing_json(target: &PersistTarget) -> serde_json::Value {
-    let path = target.home_dir.join(CREDENTIALS_FILE);
-    std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()))
 }
 
 pub(super) fn merge_fields(
@@ -125,53 +63,6 @@ pub(super) fn merge_fields(
     root
 }
 
-async fn try_write_keychain(json_str: &str) -> Option<PersistResult> {
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = json_str;
-        None
-    }
-    #[cfg(target_os = "macos")]
-    {
-        use super::keychain::ClaudeStore;
-        use crate::Secret;
-        let account = match std::env::var("USER") {
-            Ok(u) if !u.is_empty() => u,
-            _ => return None,
-        };
-        let cancel = tokio_util::sync::CancellationToken::new();
-        let store = super::keychain::store(
-            &cancel,
-            tokio::time::Instant::now() + std::time::Duration::from_secs(5),
-        );
-        let secret = Secret::new(json_str.to_owned());
-        match store.write(&account, &secret).await {
-            Ok(()) => Some(PersistResult { success: true, warning: None }),
-            Err(_) => None,
-        }
-    }
-}
-
-fn write_file(home_dir: &Path, json_str: &str) -> PersistResult {
-    let dir = home_dir.join(".claude");
-    let path = dir.join(".credentials.json");
-
-    if std::fs::create_dir_all(&dir).is_err() {
-        return PersistResult { success: false, warning: None };
-    }
-
-    match atomic_write(&path, json_str) {
-        Ok(()) => {
-            set_file_permissions(&path);
-            PersistResult {
-                success: true,
-                warning: Some("Warning: Storing credentials in plaintext.".into()),
-            }
-        }
-        Err(_) => PersistResult { success: false, warning: None },
-    }
-}
-
 pub(super) fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
     use std::io::Write;
 
@@ -183,15 +74,6 @@ pub(super) fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
     tmp.persist(path)?;
     Ok(())
 }
-
-#[cfg(unix)]
-fn set_file_permissions(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-}
-
-#[cfg(not(unix))]
-fn set_file_permissions(_path: &Path) {}
 
 #[cfg(test)]
 mod tests {
@@ -282,66 +164,54 @@ mod tests {
         assert_eq!(result["claudeAiOauth"]["accessToken"], "new-access");
     }
 
-    #[tokio::test]
-    async fn persist_to_file_creates_credentials() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = PersistTarget { home_dir: dir.path().to_owned(), skip_keychain: true };
-        let result = persist_credentials(&default_fields(), &target).await;
-        assert!(result.success);
-        assert!(result.warning.is_some());
-
-        let content =
-            std::fs::read_to_string(dir.path().join(".claude/.credentials.json")).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&content).unwrap();
-        assert!(
-            !content.contains('\n'),
-            "Credential JSON must also be safe for CLI Keychain readers"
-        );
-        assert_eq!(parsed["claudeAiOauth"]["accessToken"], "new-access");
-        assert_eq!(parsed["claudeAiOauth"]["refreshToken"], "new-refresh");
-    }
-
-    #[tokio::test]
-    async fn persist_to_file_preserves_existing_content() {
-        let dir = tempfile::tempdir().unwrap();
-        let creds_dir = dir.path().join(".claude");
-        std::fs::create_dir_all(&creds_dir).unwrap();
-        std::fs::write(
-            creds_dir.join(".credentials.json"),
-            r#"{"mcpOAuth":{"figma":"tok"},"claudeAiOauth":{"accessToken":"old"}}"#,
+    /// spec: CL-6. Exact bytes written for a credential file with sibling keys, so a change
+    /// to key names, order handling or number formatting is caught.
+    #[test]
+    fn cl_6_merge_golden() {
+        let existing: serde_json::Value = serde_json::from_str(
+            r#"{"mcpOAuth":{"figma":{"token":"keep"}},"claudeAiOauth":{"accessToken":"old","refreshToken":"old-rt","expiresAt":1,"scopes":["user:inference"],"subscriptionType":"max","clientId":"keep-me"},"z":[1,2]}"#,
         )
         .unwrap();
+        let scopes = vec!["user:profile".to_owned(), "user:inference".to_owned()];
+        let fields = PersistFields {
+            access_token: "sk-ant-oat01-new",
+            refresh_token: "sk-ant-ort01-new",
+            expires_at: 1_800_000_000_123,
+            scopes: &scopes,
+            subscription_type: None,
+            rate_limit_tier: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&merge_fields(&existing, &fields)).unwrap(),
+            r#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-new","clientId":"keep-me","expiresAt":1800000000123,"refreshToken":"sk-ant-ort01-new","scopes":["user:profile","user:inference"],"subscriptionType":"max"},"mcpOAuth":{"figma":{"token":"keep"}},"z":[1,2]}"#
+        );
+    }
 
-        let target = PersistTarget { home_dir: dir.path().to_owned(), skip_keychain: true };
-        let result = persist_credentials(&default_fields(), &target).await;
-        assert!(result.success);
-
-        let content =
-            std::fs::read_to_string(dir.path().join(".claude/.credentials.json")).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&content).unwrap();
-        assert_eq!(parsed["mcpOAuth"]["figma"], "tok");
-        assert_eq!(parsed["claudeAiOauth"]["accessToken"], "new-access");
+    #[test]
+    fn cl_6_atomic_write_replaces_whole_file_on_one_line() {
+        // spec: CL-6
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".credentials.json");
+        std::fs::write(&path, "old content that is much longer than the new one").unwrap();
+        let json = serde_json::to_string(&merge_fields(&serde_json::json!({}), &default_fields()))
+            .unwrap();
+        atomic_write(&path, &json).unwrap();
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(content, json);
+        assert!(!content.contains('\n'), "Keychain readers need single-line JSON");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "no temp file left");
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn persist_sets_file_permissions_600() {
+    #[test]
+    fn cl_6_atomic_write_creates_owner_only_files() {
+        // spec: CL-6
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let target = PersistTarget { home_dir: dir.path().to_owned(), skip_keychain: true };
-        persist_credentials(&default_fields(), &target).await;
-
-        let meta = std::fs::metadata(dir.path().join(".claude/.credentials.json")).unwrap();
-        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
-    }
-
-    #[tokio::test]
-    async fn persist_creates_directory_if_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = PersistTarget { home_dir: dir.path().to_owned(), skip_keychain: true };
-        let result = persist_credentials(&default_fields(), &target).await;
-        assert!(result.success);
-        assert!(dir.path().join(".claude/.credentials.json").exists());
+        let path = dir.path().join(".credentials.json");
+        atomic_write(&path, "{}").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 
     #[test]

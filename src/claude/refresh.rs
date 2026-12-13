@@ -490,6 +490,7 @@ mod tests {
 
     #[test]
     fn is_expired_returns_true_within_margin() {
+        // spec: CL-2
         let now_ms =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()
                 as u64;
@@ -502,6 +503,7 @@ mod tests {
 
     #[test]
     fn is_expired_past_time_is_expired() {
+        // spec: CL-2
         assert!(is_expired(0));
         assert!(is_expired(1));
     }

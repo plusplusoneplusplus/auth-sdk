@@ -311,6 +311,7 @@ mod tests {
 
     #[tokio::test]
     async fn fresh_and_unknown_expiry_do_not_refresh_or_need_lock_directory() {
+        // spec: CL-2
         let f = Fixture::new();
         std::fs::remove_dir(&f.locks).unwrap();
         let http = Http::default();
@@ -328,6 +329,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_callers_refresh_once_and_preserve_metadata() {
+        // spec: CL-3, CL-6
         let f = Fixture::new();
         f.write(&expired());
         let http = Http::default();
@@ -353,6 +355,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_forced_refresh_renews_a_fresh_token_only_once() {
+        // spec: CL-3
         let f = Fixture::new();
         let mut value = expired();
         value["claudeAiOauth"]["expiresAt"] = serde_json::json!(u64::MAX);
@@ -373,6 +376,7 @@ mod tests {
 
     #[tokio::test]
     async fn override_writes_only_override_and_never_keychain() {
+        // spec: CL-1
         let mut f = Fixture::new();
         f.write(&expired());
         let default = f.path();
@@ -392,6 +396,7 @@ mod tests {
 
     #[tokio::test]
     async fn missing_override_never_falls_back() {
+        // spec: CL-1
         let mut f = Fixture::new();
         f.write(&expired());
         f.sources.credentials_file_override = Some(f.sources.home_dir.join("missing.json"));
@@ -403,6 +408,7 @@ mod tests {
 
     #[tokio::test]
     async fn default_file_stays_primary_even_when_keychain_exists() {
+        // spec: CL-1
         let mut f = Fixture::new();
         f.sources.skip_keychain = false;
         f.write(&expired());
@@ -418,6 +424,7 @@ mod tests {
 
     #[tokio::test]
     async fn keychain_preserves_siblings_and_never_creates_file() {
+        // spec: CL-1, CL-6
         let mut f = Fixture::new();
         f.sources.skip_keychain = false;
         let store =
@@ -435,6 +442,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "Explicit isolated CLI Keychain fixture"]
     async fn refreshed_keychain_is_json_through_security_cli() {
+        // spec: CL-6
         let service = format!("auth-sdk-claude-format-test-{}", std::process::id());
         let account = "dummy refresh fixture";
         use core_foundation::base::TCFType;
@@ -490,6 +498,7 @@ mod tests {
 
     #[tokio::test]
     async fn keychain_write_failure_returns_error_without_file_fallback() {
+        // spec: CL-6, CL-7
         let mut f = Fixture::new();
         f.sources.skip_keychain = false;
         let store = Store {
@@ -548,6 +557,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_credentials_and_missing_or_expired_refresh_do_not_call_endpoint() {
+        // spec: CL-4
         let f = Fixture::new();
         let http = Http::default();
         assert_eq!(
@@ -578,6 +588,7 @@ mod tests {
 
     #[tokio::test]
     async fn rejected_refresh_keeps_credentials_and_safe_diagnostics() {
+        // spec: CL-8
         let f = Fixture::new();
         f.write(&expired());
         let original = std::fs::read(f.path()).unwrap();
@@ -591,6 +602,7 @@ mod tests {
 
     #[tokio::test]
     async fn external_replacement_during_refresh_is_not_overwritten() {
+        // spec: CL-5
         let f = Fixture::new();
         f.write(&expired());
         let path = f.path();
@@ -612,6 +624,7 @@ mod tests {
 
     #[tokio::test]
     async fn sibling_updates_during_exchange_are_preserved() {
+        // spec: CL-6
         let f = Fixture::new();
         f.write(&expired());
         let path = f.path();
@@ -631,6 +644,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancellation_during_commit_saves_rotation_but_does_not_publish() {
+        // spec: CL-7
         let mut f = Fixture::new();
         f.sources.skip_keychain = false;
         let cancel = CancellationToken::new();
@@ -661,6 +675,7 @@ mod tests {
 
     #[tokio::test]
     async fn unavailable_coordination_fails_before_refresh() {
+        // spec: CL-10
         let f = Fixture::new();
         f.write(&expired());
         std::fs::remove_dir(&f.locks).unwrap();
@@ -674,6 +689,7 @@ mod tests {
 
     #[tokio::test]
     async fn file_disappearing_during_refresh_does_not_publish_rotated_token() {
+        // spec: CL-5, CL-7
         let f = Fixture::new();
         f.write(&expired());
         let path = f.path();
@@ -691,6 +707,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn lock_wait_has_deadline_and_cancellation_and_releases_on_http_cancel() {
+        // spec: CL-9
         let f = Fixture::new();
         f.write(&expired());
         let canonical = std::fs::canonicalize(f.path()).unwrap();
@@ -734,6 +751,7 @@ mod tests {
 
     #[tokio::test]
     async fn pre_cancelled_or_expired_deadline_never_reads_credentials() {
+        // spec: CL-9
         let f = Fixture::new();
         let cancel = CancellationToken::new();
         cancel.cancel();
@@ -762,6 +780,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn symlink_alias_preserves_target_and_link() {
+        // spec: CL-6
         let mut f = Fixture::new();
         f.write(&expired());
         let target = f.path();

@@ -58,6 +58,8 @@ pub(crate) async fn metadata(http: &dyn HttpTransport, options: &OAuthOptions) -
 
 #[derive(Clone, Deserialize)]
 struct Claims {
+    aud: serde_json::Value,
+    azp: Option<String>,
     oid: String,
     tid: String,
     exp: u64,
@@ -107,8 +109,24 @@ pub(crate) async fn verify(
         || !guid(&claims.oid)
         || !claims.tid.eq_ignore_ascii_case(&options.tenant())
         || nonce.is_some_and(|n| claims.nonce.as_deref() != Some(n))
+        || !only_audience(&claims.aud, &options.client_id)
+        || claims.azp.as_ref().is_some_and(|azp| azp != &options.client_id)
     {
         return fail(ErrorCode::IdentityVerificationFailed);
     }
     Ok(Account { id: claims.oid.to_ascii_lowercase(), tenant: claims.tid.to_ascii_lowercase() })
 }
+
+/// OIDC Core 3.1.3.7 (3): reject a token that also names audiences we do not trust.
+/// `jsonwebtoken` accepts any overlap, so the exact check lives here (spec ID-5).
+fn only_audience(aud: &serde_json::Value, client_id: &str) -> bool {
+    match aud {
+        serde_json::Value::String(aud) => aud == client_id,
+        serde_json::Value::Array(auds) => auds.len() == 1 && auds[0].as_str() == Some(client_id),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+#[path = "identity_conformance.rs"]
+mod conformance;

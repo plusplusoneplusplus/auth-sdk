@@ -12,6 +12,10 @@ Standalone Rust crate (`auth`) providing an authentication library and CLI. It h
 
 New vendors get their own module on top of `oauth`, not a shared options object.
 
+## Specification
+
+[`spec/`](spec/README.md) states the guarantees as numbered rules (identity verification, stored formats, Claude refresh). Every rule is pinned by a test that names it, and `scripts/spec-coverage.sh` fails CI when a rule has none.
+
 ## Contracts
 
 **Microsoft.** Construction does no I/O. No inferred sources, client IDs, targets, ambient tokens, or fallbacks. OAuth requires an explicit tenant UUID, a matching verified object ID, and scopes including `openid profile offline_access`. Azure CLI takes either an explicit account/tenant/subscription or `selection: 'active-account'`, which pins the active account on first use and returns `AccountMismatch` if it changes; it never runs `az login` or changes CLI state. Sign-in verifies ID-token signature, issuer, audience, tenant, and object ID; the browser callback binds `127.0.0.1` and accepts only `http://localhost:<port>/`. Token access never starts interactive sign-in.

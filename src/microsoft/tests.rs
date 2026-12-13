@@ -859,6 +859,7 @@ async fn device_grant_preserves_an_explicit_resource_indicator() {
 
 #[tokio::test(start_paused = true)]
 async fn device_denial_expiry_and_identity_errors_never_persist() {
+    // spec: ID-4, ID-5, ID-7, ID-9, ID-10
     for (error, expected) in [
         ("authorization_declined", ErrorCode::AccessDenied),
         ("expired_token", ErrorCode::TokenExpired),
@@ -1161,6 +1162,7 @@ async fn native_refresh_exchange_cancellation_deadline_and_disposal_preserve_sto
 
 #[tokio::test]
 async fn browser_nonce_mismatch_rejects_before_storage() {
+    // spec: ID-11
     let f = Fixture::new();
     let signin = f.signin(None);
     let instructions = signin.begin_browser().await.unwrap();
@@ -1195,6 +1197,7 @@ impl HttpTransport for HostileMetadata {
 
 #[tokio::test]
 async fn discovery_cannot_redirect_credentials_or_identity_key_requests() {
+    // spec: ID-12
     let f = Fixture::new();
     let deps = Arc::new(Dependencies {
         clock: f.clock.clone(),
@@ -1211,6 +1214,7 @@ async fn discovery_cannot_redirect_credentials_or_identity_key_requests() {
 
 #[tokio::test(start_paused = true)]
 async fn device_storage_failure_is_not_durable_signin_success() {
+    // spec: ST-6
     let f = Fixture::new();
     *f.store.fail_write.lock().unwrap() = Some(ErrorCode::StorageDenied);
     let signin = f.signin(None);
@@ -1244,6 +1248,7 @@ async fn process_runner_missing_executable_and_bounded_output_are_redacted() {
 
 #[test]
 fn secret_store_rejects_non_sdk_entries_without_account_access() {
+    // spec: ST-1
     let store = crate::AuthSdkCredentialStore::os();
     for key in [
         "copilot-cli/fixture",
@@ -1280,6 +1285,7 @@ fn isolated_os_store_fixture() {
 #[cfg(target_os = "linux")]
 #[test]
 fn linux_unavailable_store_is_an_explicit_failure() {
+    // spec: ST-6
     let result = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", "microsoft::tests::linux_unavailable_store_child"])
         .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/auth-sdk-fixture-bus")
