@@ -11,7 +11,11 @@ struct Canned(u16, String);
 
 #[async_trait::async_trait]
 impl HttpTransport for Canned {
-    async fn request(&self, _: &str, _: Option<&[(String, String)]>) -> crate::Result<HttpResponse> {
+    async fn request(
+        &self,
+        _: &str,
+        _: Option<&[(String, String)]>,
+    ) -> crate::Result<HttpResponse> {
         unreachable!()
     }
     async fn request_json(&self, _: &str, _: &str) -> crate::Result<HttpResponse> {
@@ -22,7 +26,9 @@ impl HttpTransport for Canned {
 type Outcome = std::result::Result<(), (ErrorCode, Option<OAuthRefreshRejection>, Option<u16>)>;
 
 fn generic(status: u16, body: &str) -> Outcome {
-    parse_token_response(body, status).map(|_| ()).map_err(|e| (e.error.code, e.rejection, e.status))
+    parse_token_response(body, status)
+        .map(|_| ())
+        .map_err(|e| (e.error.code, e.rejection, e.status))
 }
 
 fn claude(status: u16, body: &str) -> Outcome {
@@ -74,7 +80,8 @@ fn oa_1_error_values_map_the_same_for_every_vendor() {
         ("", BAD, None),
     ] {
         for status in [400, 401, 403, 500] {
-            let body = json!({"error":error,"error_description":"provider-private text"}).to_string();
+            let body =
+                json!({"error":error,"error_description":"provider-private text"}).to_string();
             let expected = Err((code, rejection, Some(status)));
             assert_eq!(generic(status, &body), expected, "generic {error} {status}");
             assert_eq!(claude(status, &body), expected, "claude {error} {status}");
