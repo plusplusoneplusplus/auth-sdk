@@ -95,6 +95,18 @@ pub async fn refresh_token(
     cancel: &CancellationToken,
     deadline: tokio::time::Instant,
 ) -> std::result::Result<ClaudeRefreshResponse, OAuthRefreshError> {
+    refresh_token_at(http, options, refresh, &crate::SystemClock, cancel, deadline).await
+}
+
+/// [`refresh_token`] with an injected clock for the absolute expiry.
+pub(crate) async fn refresh_token_at(
+    http: &dyn HttpTransport,
+    options: &ClaudeRefreshOptions<'_>,
+    refresh: &Secret,
+    clock: &dyn crate::Clock,
+    cancel: &CancellationToken,
+    deadline: tokio::time::Instant,
+) -> std::result::Result<ClaudeRefreshResponse, OAuthRefreshError> {
     crate::contracts::checkpoint(cancel, deadline)?;
 
     if refresh.expose().is_empty()
@@ -119,16 +131,13 @@ pub async fn refresh_token(
     let json = serde_json::to_string(&request_body)
         .map_err(|_| OAuthRefreshError::from(AuthError::new(ErrorCode::InvalidConfiguration)))?;
 
-    let output = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => Err(AuthError::new(ErrorCode::Cancelled)),
-        output = tokio::time::timeout_at(
-            deadline,
-            http.request_json(options.token_endpoint, &json),
-        ) => output.unwrap_or_else(|_| Err(AuthError::new(ErrorCode::TimedOut))),
-    };
-    crate::contracts::checkpoint(cancel, deadline)?;
-    let output = output?;
+    // CL-7: once the request is sent the server may already have rotated the refresh token,
+    // so cancellation no longer abandons it; only the deadline bounds the wait. The caller
+    // saves a successful rotation and then reports the cancellation.
+    let output =
+        tokio::time::timeout_at(deadline, http.request_json(options.token_endpoint, &json))
+            .await
+            .unwrap_or_else(|_| Err(AuthError::new(ErrorCode::TimedOut)))?;
 
     if output.status != 200 {
         return Err(parse_error_response(output.body.expose(), output.status));
@@ -141,17 +150,14 @@ pub async fn refresh_token(
 
     validate_response(&response, refresh, output.status)?;
 
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
+    let now_ms = clock.now_ms();
 
     Ok(ClaudeRefreshResponse {
         access_token: Secret::new(response.access_token),
         refresh_token: Secret::new(
             response.refresh_token.unwrap_or_else(|| refresh.expose().to_owned()),
         ),
-        expires_at: now_ms + response.expires_in * 1000,
+        expires_at: absolute_expiry(now_ms, response.expires_in),
         scopes: response
             .scope
             .as_deref()
@@ -218,11 +224,18 @@ fn parse_error_response(body: &str, status: u16) -> OAuthRefreshError {
 /// Returns `true` when the token's `expiresAt` (epoch ms) is within
 /// [`EXPIRY_MARGIN_MS`] of the current time.
 pub fn is_expired(expires_at: u64) -> bool {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
-    now + EXPIRY_MARGIN_MS >= expires_at
+    is_expired_at(expires_at, crate::Clock::now_ms(&crate::SystemClock))
+}
+
+/// CL-2 at an explicit time: `now + margin >= expires_at`, saturating so a clock near
+/// `u64::MAX` reads as expired instead of wrapping to "fresh".
+pub fn is_expired_at(expires_at: u64, now_ms: u64) -> bool {
+    now_ms.saturating_add(EXPIRY_MARGIN_MS) >= expires_at
+}
+
+/// Absolute expiry for a validated `expires_in` (1..=604800 s), saturating at `u64::MAX`.
+pub(crate) fn absolute_expiry(now_ms: u64, expires_in: u64) -> u64 {
+    now_ms.saturating_add(expires_in.saturating_mul(1000))
 }
 
 #[cfg(test)]
@@ -489,16 +502,16 @@ mod tests {
     }
 
     #[test]
-    fn is_expired_returns_true_within_margin() {
+    fn is_expired_at_exact_boundaries() {
         // spec: CL-2
-        let now_ms =
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()
-                as u64;
-
-        assert!(is_expired(now_ms)); // at exactly now
-        assert!(is_expired(now_ms + EXPIRY_MARGIN_MS)); // at margin boundary
-        assert!(is_expired(now_ms + EXPIRY_MARGIN_MS - 1)); // just inside margin
-        assert!(!is_expired(now_ms + EXPIRY_MARGIN_MS + 60_000)); // well outside margin
+        let now = 1_900_000_000_000;
+        assert!(is_expired_at(now, now));
+        assert!(is_expired_at(now + EXPIRY_MARGIN_MS, now), "exactly at the margin");
+        assert!(!is_expired_at(now + EXPIRY_MARGIN_MS + 1, now), "1 ms outside the margin");
+        assert!(is_expired_at(u64::MAX, u64::MAX - 1), "saturates instead of wrapping");
+        assert!(!is_expired_at(u64::MAX, 0));
+        assert_eq!(absolute_expiry(now, 3600), now + 3_600_000);
+        assert_eq!(absolute_expiry(u64::MAX - 1, 604_800), u64::MAX);
     }
 
     #[test]

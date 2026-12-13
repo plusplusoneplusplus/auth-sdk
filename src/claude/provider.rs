@@ -2,12 +2,12 @@ use super::credentials::{extract_token, keychain_account, resolve_raw, Credentia
 use super::keychain::ClaudeStore;
 use super::persist::{atomic_write, merge_fields};
 use super::{
-    is_expired, refresh_token, ClaudeCredentialSources, ClaudeRefreshOptions, ClaudeToken,
-    PersistFields, MACOS_KEYCHAIN_SERVICE,
+    is_expired_at, refresh::refresh_token_at, ClaudeCredentialSources, ClaudeRefreshOptions,
+    ClaudeToken, PersistFields, MACOS_KEYCHAIN_SERVICE,
 };
 use crate::contracts::checkpoint;
 use crate::oauth::{CredentialLock, HttpTransport, OAuthRefreshError};
-use crate::{AuthError, ErrorCode, Secret};
+use crate::{AuthError, Clock, ErrorCode, Secret};
 use std::path::Path;
 use tokio_util::sync::CancellationToken;
 
@@ -37,7 +37,16 @@ pub async fn acquire_token(
     deadline: tokio::time::Instant,
 ) -> Result<ClaudeToken, OAuthRefreshError> {
     let store = super::keychain::store(cancel, deadline);
-    acquire_with_store(http, options, &store, keychain_account().as_deref(), cancel, deadline).await
+    acquire_with_store(
+        http,
+        options,
+        &store,
+        keychain_account().as_deref(),
+        &crate::SystemClock,
+        cancel,
+        deadline,
+    )
+    .await
 }
 
 async fn acquire_with_store(
@@ -45,6 +54,7 @@ async fn acquire_with_store(
     options: &ClaudeTokenOptions<'_>,
     store: &dyn ClaudeStore,
     account: Option<&str>,
+    clock: &dyn Clock,
     cancel: &CancellationToken,
     deadline: tokio::time::Instant,
 ) -> Result<ClaudeToken, OAuthRefreshError> {
@@ -53,7 +63,7 @@ async fn acquire_with_store(
     checkpoint(cancel, deadline)?;
     let (mut source, raw) = selected.ok_or_else(|| AuthError::new(ErrorCode::LoginRequired))?;
     let token = parse(&raw)?;
-    if !options.force_refresh && !needs_refresh(&token) {
+    if !options.force_refresh && !needs_refresh(&token, clock.now_ms()) {
         return Ok(token);
     }
 
@@ -86,19 +96,17 @@ async fn acquire_with_store(
     let changed = token.access_token.expose() != observed.access_token.expose()
         || token.refresh_token.as_ref().map(Secret::expose)
             != observed.refresh_token.as_ref().map(Secret::expose);
-    if !needs_refresh(&token) && (!options.force_refresh || changed) {
+    if !needs_refresh(&token, clock.now_ms()) && (!options.force_refresh || changed) {
         checkpoint(cancel, deadline)?;
         return Ok(token);
     }
     let refresh =
         token.refresh_token.as_ref().ok_or_else(|| AuthError::new(ErrorCode::LoginRequired))?;
-    if token
-        .refresh_token_expires_at
-        .is_some_and(|expiry| crate::Clock::now_ms(&crate::SystemClock) >= expiry)
-    {
+    if token.refresh_token_expires_at.is_some_and(|expiry| clock.now_ms() >= expiry) {
         return Err(AuthError::new(ErrorCode::InteractionRequired).into());
     }
-    let response = refresh_token(http, &options.refresh, refresh, cancel, deadline).await?;
+    let response =
+        refresh_token_at(http, &options.refresh, refresh, clock, cancel, deadline).await?;
 
     // Re-read for sibling changes and detect an external credential replacement.
     // Do not retry a rotation with an unknown outcome or fall back to another store.
@@ -130,8 +138,9 @@ async fn acquire_with_store(
     Ok(parse(raw.expose())?)
 }
 
-fn needs_refresh(token: &ClaudeToken) -> bool {
-    token.expires_at.is_some_and(is_expired)
+/// CL-2: only a known expiry inside the margin needs a refresh.
+fn needs_refresh(token: &ClaudeToken, now_ms: u64) -> bool {
+    token.expires_at.is_some_and(|expires_at| is_expired_at(expires_at, now_ms))
 }
 
 fn parse(raw: &str) -> crate::Result<ClaudeToken> {
@@ -281,6 +290,7 @@ mod tests {
                 &self.options(),
                 store,
                 Some("test-account"),
+                &crate::SystemClock,
                 &CancellationToken::new(),
                 deadline(),
             )
@@ -366,8 +376,24 @@ mod tests {
         let store = Store::default();
         let cancel = CancellationToken::new();
         let (a, b) = tokio::join!(
-            acquire_with_store(&http, &options, &store, None, &cancel, deadline()),
-            acquire_with_store(&http, &options, &store, None, &cancel, deadline()),
+            acquire_with_store(
+                &http,
+                &options,
+                &store,
+                None,
+                &crate::SystemClock,
+                &cancel,
+                deadline()
+            ),
+            acquire_with_store(
+                &http,
+                &options,
+                &store,
+                None,
+                &crate::SystemClock,
+                &cancel,
+                deadline()
+            ),
         );
         assert_eq!(a.unwrap().access_token.expose(), "new-access");
         assert_eq!(b.unwrap().access_token.expose(), "new-access");
@@ -481,6 +507,7 @@ mod tests {
                 &f.options(),
                 &store,
                 Some(account),
+                &crate::SystemClock,
                 &cancel,
                 deadline(),
             )
@@ -542,6 +569,7 @@ mod tests {
                     &f.options(),
                     &store,
                     Some("test-account"),
+                    &crate::SystemClock,
                     &CancellationToken::new(),
                     deadline()
                 )
@@ -658,6 +686,7 @@ mod tests {
             &f.options(),
             &store,
             Some("test-account"),
+            &crate::SystemClock,
             &cancel,
             deadline(),
         )
@@ -706,7 +735,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn lock_wait_has_deadline_and_cancellation_and_releases_on_http_cancel() {
+    async fn lock_wait_has_deadline_and_cancellation_and_hung_exchange_releases_at_deadline() {
         // spec: CL-9
         let f = Fixture::new();
         f.write(&expired());
@@ -734,6 +763,8 @@ mod tests {
         assert_eq!(http.calls.load(Ordering::SeqCst), 0);
         drop(lock);
 
+        // CL-7: a cancel after the request is sent does not abandon a possible rotation;
+        // the deadline still bounds a hung exchange and releases the lock.
         let cancel = CancellationToken::new();
         let abort_token = cancel.clone();
         let http = Http {
@@ -742,8 +773,18 @@ mod tests {
             ..Http::default()
         };
         assert_eq!(
-            error(acquire_token(&http, &options, &cancel, deadline()).await).error.code,
-            ErrorCode::Cancelled
+            error(
+                acquire_token(
+                    &http,
+                    &options,
+                    &cancel,
+                    tokio::time::Instant::now() + Duration::from_millis(50)
+                )
+                .await
+            )
+            .error
+            .code,
+            ErrorCode::TimedOut
         );
         // A subsequent caller can take the same lock and complete the refresh.
         f.acquire(&Http::default(), &Store::default()).await.unwrap();
@@ -795,3 +836,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "provider_model.rs"]
+mod model;
