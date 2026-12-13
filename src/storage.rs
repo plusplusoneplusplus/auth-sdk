@@ -329,8 +329,30 @@ mod tests {
         }
     }
 
+    /// Literals computed outside the crate (Python hashlib): SHA-256 over each part as an
+    /// 8-byte big-endian length followed by its UTF-8 bytes.
+    #[test]
+    fn st_1_credential_key_golden_vectors() {
+        // spec: ST-1, ST-2
+        for (parts, digest) in [
+            (&[][..], "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+            (&["a"][..], "3b196fd4907bedf51c3090e9835f2f7cb61e7ee1b2299ea3b8fed9b4183a822a"),
+            (&["ab", "c"][..], "601d5476e2ccfe2c87a2bba7a322659734a05749d5b5aa781f513e4912db0d5f"),
+            (&["a", "bc"][..], "3fafa1cf2f19a7c1129beb20cf0983f73a489a221fc0dd2f16d1be292d089205"),
+            (
+                &["\u{540d}\u{524d}", "\u{e9}"][..],
+                "d3e0bcc7775d12133f91168667405ac5615d484aedca60a87814dcb9cb3ccbb2",
+            ),
+        ] {
+            let key = credential_key(parts);
+            assert_eq!(key, format!("auth-sdk:v1:{digest}"), "{parts:?}");
+            assert!(validate_sdk_key(&key).is_ok());
+        }
+    }
+
     #[test]
     fn auth_sdk_store_rejects_invalid_keys() {
+        // spec: ST-1
         let store = AuthSdkCredentialStore::os();
         for key in [
             "copilot-cli/fixture",
@@ -405,6 +427,7 @@ mod tests {
 
     #[test]
     fn auth_sdk_store_rejects_before_delegating() {
+        // spec: ST-1
         use std::sync::{Arc, Mutex};
 
         #[derive(Clone)]

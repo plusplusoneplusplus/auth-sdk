@@ -21,4 +21,6 @@ pub use crate::oauth::{
 };
 
 #[cfg(test)]
+mod format_golden;
+#[cfg(test)]
 mod tests;

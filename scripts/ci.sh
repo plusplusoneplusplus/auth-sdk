@@ -14,6 +14,9 @@ step() { echo "::endgroup::"; echo "::group::$*"; }
 echo "::group::Check formatting"
 cargo fmt --all -- --check
 
+step "Spec coverage"
+scripts/spec-coverage.sh
+
 step "Lint"
 cargo clippy --locked --all-targets -- -D warnings
 cargo clippy --locked --no-default-features --all-targets -- -D warnings
