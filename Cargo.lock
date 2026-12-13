@@ -85,6 +85,7 @@ name = "auth"
 version = "0.3.0"
 dependencies = [
  "async-trait",
+ "auth-core",
  "base64 0.22.1",
  "clap",
  "core-foundation",
@@ -109,6 +110,10 @@ dependencies = [
  "windows-sys 0.59.0",
  "zeroize",
 ]
+
+[[package]]
+name = "auth-core"
+version = "0.3.0"
 
 [[package]]
 name = "auth-node"

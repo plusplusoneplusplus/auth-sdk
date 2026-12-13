@@ -102,10 +102,7 @@ pub(crate) async fn verify(
     let claims = decode::<Claims>(id_token, &key, &validation)
         .map_err(|_| AuthError::new(ErrorCode::IdentityVerificationFailed))?
         .claims;
-    let now = clock.now_ms() / 1000;
-    if claims.exp <= now
-        || claims.iat > now.saturating_add(60)
-        || claims.nbf.is_some_and(|nbf| nbf > now.saturating_add(60))
+    if !auth_core::jwt_times_valid(claims.exp, claims.iat, claims.nbf, clock.now_ms())
         || !guid(&claims.oid)
         || !claims.tid.eq_ignore_ascii_case(&options.tenant())
         || nonce.is_some_and(|n| claims.nonce.as_deref() != Some(n))
@@ -120,11 +117,12 @@ pub(crate) async fn verify(
 /// OIDC Core 3.1.3.7 (3): reject a token that also names audiences we do not trust.
 /// `jsonwebtoken` accepts any overlap, so the exact check lives here (spec ID-5).
 fn only_audience(aud: &serde_json::Value, client_id: &str) -> bool {
-    match aud {
-        serde_json::Value::String(aud) => aud == client_id,
-        serde_json::Value::Array(auds) => auds.len() == 1 && auds[0].as_str() == Some(client_id),
-        _ => false,
-    }
+    let audiences: Option<Vec<&str>> = match aud {
+        serde_json::Value::String(aud) => Some(vec![aud.as_str()]),
+        serde_json::Value::Array(auds) => auds.iter().map(serde_json::Value::as_str).collect(),
+        _ => None,
+    };
+    audiences.is_some_and(|audiences| auth_core::only_audience(&audiences, client_id))
 }
 
 #[cfg(test)]

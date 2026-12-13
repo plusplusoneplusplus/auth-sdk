@@ -160,12 +160,12 @@ pub async fn poll_device_token(
             None => return fail(ErrorCode::InvalidTokenResponse),
             Some("authorization_pending") => {}
             Some("slow_down") => {
-                // RFC 8628 3.5: add five seconds unless the server names an interval.
-                interval = pending
-                    .interval
-                    .filter(|s| (1..=60).contains(s))
-                    .map(Duration::from_secs)
-                    .unwrap_or(interval + Duration::from_secs(5));
+                // RFC 8628 3.5 (spec DV-1): add five seconds; a larger server-named
+                // interval wins, a smaller one never shortens the wait.
+                interval = Duration::from_secs(auth_core::slow_down_interval(
+                    interval.as_secs(),
+                    pending.interval,
+                ));
             }
             Some("expired_token") => return fail(ErrorCode::TokenExpired),
             Some("access_denied") | Some("authorization_declined") => {

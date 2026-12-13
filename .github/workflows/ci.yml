@@ -55,12 +55,22 @@ jobs:
           cargo install cargo-audit --locked
           cargo audit
 
+  kani:
+    # Proves auth-core (spec/README.md, "Proved core"). About 5 minutes.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: model-checking/kani-github-action@v1
+        with:
+          args: -p auth-core
+
   ci:
     # The single required check.
     if: always()
-    needs: [check, audit]
+    needs: [check, audit, kani]
     runs-on: ubuntu-latest
     steps:
       - name: All jobs passed
         run: |
-          [ "${{ needs.check.result }}" = success ] && [ "${{ needs.audit.result }}" = success ]
+          [ "${{ needs.check.result }}" = success ] && [ "${{ needs.audit.result }}" = success ] \
+            && [ "${{ needs.kani.result }}" = success ]

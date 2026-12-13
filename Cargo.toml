@@ -1,6 +1,6 @@
 [workspace]
 # The SDK itself (this package) and its N-API bindings (node/).
-members = [".", "node"]
+members = [".", "core", "node"]
 resolver = "2"
 
 [package]
@@ -26,6 +26,7 @@ default = ["cli"]
 cli = ["dep:clap", "tokio/signal"]
 
 [dependencies]
+auth-core = { path = "core" }
 clap = { version = "4", optional = true }
 async-trait = "0.1"
 base64 = "0.22"
