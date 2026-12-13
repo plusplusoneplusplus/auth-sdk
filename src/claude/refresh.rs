@@ -1,4 +1,4 @@
-use crate::oauth::{HttpTransport, OAuthRefreshError, OAuthRefreshRejection};
+use crate::oauth::{HttpTransport, OAuthRefreshError};
 use crate::{AuthError, ErrorCode, Secret};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
@@ -63,16 +63,12 @@ struct RefreshRequest<'a> {
 struct TokenResponse {
     access_token: String,
     #[serde(default)]
+    token_type: Option<String>,
+    #[serde(default)]
     refresh_token: Option<String>,
     expires_in: u64,
     #[serde(default)]
     scope: Option<String>,
-}
-
-/// JSON response from the token endpoint on error.
-#[derive(Deserialize)]
-struct ErrorResponse {
-    error: String,
 }
 
 /// Refreshes a Claude OAuth access token using the rotating refresh token.
@@ -140,7 +136,7 @@ pub(crate) async fn refresh_token_at(
             .unwrap_or_else(|_| Err(AuthError::new(ErrorCode::TimedOut)))?;
 
     if output.status != 200 {
-        return Err(parse_error_response(output.body.expose(), output.status));
+        return Err(crate::oauth::error_response(output.body.expose(), output.status));
     }
 
     let response: TokenResponse = serde_json::from_str(output.body.expose()).map_err(|_| {
@@ -148,7 +144,7 @@ pub(crate) async fn refresh_token_at(
             .with_status(output.status)
     })?;
 
-    validate_response(&response, refresh, output.status)?;
+    validate_response(&response, output.status)?;
 
     let now_ms = clock.now_ms();
 
@@ -168,57 +164,23 @@ pub(crate) async fn refresh_token_at(
     })
 }
 
+/// Spec OA-3, with `token_type` optional (Claude may omit it; if sent it must be bearer).
 fn validate_response(
     response: &TokenResponse,
-    original_refresh: &Secret,
     status: u16,
 ) -> std::result::Result<(), OAuthRefreshError> {
-    let err = || {
-        OAuthRefreshError::from(AuthError::new(ErrorCode::InvalidTokenResponse)).with_status(status)
-    };
-
-    if response.access_token.is_empty()
-        || response.access_token.len() > 1024 * 1024
-        || response.access_token.chars().any(char::is_whitespace)
-    {
-        return Err(err());
+    if crate::oauth::success_fields_valid(
+        &response.access_token,
+        response.token_type.as_deref(),
+        response.expires_in,
+        response.scope.as_deref(),
+        response.refresh_token.as_deref(),
+    ) {
+        Ok(())
+    } else {
+        Err(OAuthRefreshError::from(AuthError::new(ErrorCode::InvalidTokenResponse))
+            .with_status(status))
     }
-    if response.expires_in == 0 || response.expires_in > 604_800 {
-        return Err(err());
-    }
-    if let Some(ref rt) = response.refresh_token {
-        if rt.is_empty() || rt.len() > 1024 * 1024 || rt.chars().any(char::is_control) {
-            return Err(err());
-        }
-    }
-    // Warn-worthy but not fatal: if no new refresh token, reuse the old one.
-    // Claude always rotates, but a missing field shouldn't crash.
-    let _ = original_refresh;
-    Ok(())
-}
-
-fn parse_error_response(body: &str, status: u16) -> OAuthRefreshError {
-    let rejection =
-        serde_json::from_str::<ErrorResponse>(body).ok().and_then(|e| match e.error.as_str() {
-            "invalid_grant" => Some(OAuthRefreshRejection::InvalidGrant),
-            "interaction_required" => Some(OAuthRefreshRejection::InteractionRequired),
-            "consent_required" => Some(OAuthRefreshRejection::ConsentRequired),
-            _ => None,
-        });
-
-    let code = serde_json::from_str::<ErrorResponse>(body)
-        .ok()
-        .map(|e| match e.error.as_str() {
-            "invalid_grant" | "interaction_required" | "login_required" | "consent_required" => {
-                ErrorCode::InteractionRequired
-            }
-            "access_denied" | "authorization_declined" => ErrorCode::AccessDenied,
-            "expired_token" => ErrorCode::TokenExpired,
-            _ => ErrorCode::InvalidTokenResponse,
-        })
-        .unwrap_or(ErrorCode::InvalidTokenResponse);
-
-    OAuthRefreshError { error: AuthError::new(code), status: Some(status), rejection }
 }
 
 /// Returns `true` when the token's `expiresAt` (epoch ms) is within
@@ -242,6 +204,7 @@ pub(crate) fn absolute_expiry(now_ms: u64, expires_in: u64) -> u64 {
 mod tests {
     use super::*;
     use crate::oauth::HttpResponse;
+    use crate::oauth::OAuthRefreshRejection;
     use async_trait::async_trait;
     use std::sync::Mutex;
 

@@ -7,6 +7,7 @@ pub use coordination::CredentialLock;
 pub use device::{
     poll_device_token, request_device_code, DeviceAuthorization, DeviceCode, DeviceTokenResponse,
 };
+pub(crate) use exchange::{error_response, success_fields_valid};
 pub use exchange::{
     exchange_refresh_token, parse_token_response, ExchangeOptions, OAuthRefreshError,
     OAuthRefreshRejection, OAuthRefreshResponse,
