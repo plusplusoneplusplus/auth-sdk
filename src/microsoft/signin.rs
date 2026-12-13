@@ -184,7 +184,7 @@ impl MicrosoftOAuthSignIn {
             let verifier = random_secret()?;
             let state = random_secret()?;
             let nonce = random_secret()?;
-            let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.expose().as_bytes()));
+            let challenge = pkce_challenge(verifier.expose());
             let mut url = Url::parse(&metadata.authorize)
                 .map_err(|_| AuthError::new(ErrorCode::IdentityVerificationFailed))?;
             url.query_pairs_mut().extend_pairs([
@@ -478,34 +478,53 @@ async fn callback(listener: TcpListener, expected_state: &str) -> Result<Secret>
         })
         .await
         .map_err(|_| AuthError::new(ErrorCode::TimedOut))??;
-        let request = std::str::from_utf8(&request)
-            .map_err(|_| AuthError::new(ErrorCode::InvalidTokenResponse))?;
-        let first = request.lines().next().unwrap_or_default();
-        let mut pieces = first.split_whitespace();
-        if pieces.next() != Some("GET") {
-            return fail(ErrorCode::InvalidTokenResponse);
+        match parse_callback(&request, expected_state)? {
+            None => continue,
+            Some(code) => {
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 25\r\nConnection: close\r\n\r\nAuthentication received.\n").await
+                    .map_err(|_| AuthError::new(ErrorCode::InvalidTokenResponse))?;
+                return Ok(code);
+            }
         }
-        let path = pieces.next().ok_or_else(|| AuthError::new(ErrorCode::InvalidTokenResponse))?;
-        if path.split('?').next() != Some("/") {
-            continue;
-        }
-        let url = Url::parse(&format!("http://127.0.0.1{path}"))
-            .map_err(|_| AuthError::new(ErrorCode::InvalidTokenResponse))?;
-        let pairs: Vec<_> = url.query_pairs().collect();
-        let states: Vec<_> = pairs.iter().filter(|(k, _)| k == "state").collect();
-        if states.len() != 1 || states[0].1 != expected_state {
-            return fail(ErrorCode::IdentityVerificationFailed);
-        }
-        if pairs.iter().any(|(k, _)| k == "error") {
-            return fail(ErrorCode::AccessDenied);
-        }
-        let codes: Vec<_> = pairs.iter().filter(|(k, _)| k == "code").collect();
-        if codes.len() != 1 || codes[0].1.is_empty() {
-            return fail(ErrorCode::InvalidTokenResponse);
-        }
-        let code = Secret::new(codes[0].1.to_string());
-        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 25\r\nConnection: close\r\n\r\nAuthentication received.\n").await
-            .map_err(|_| AuthError::new(ErrorCode::InvalidTokenResponse))?;
-        return Ok(code);
     }
 }
+
+/// Spec CB-1 to CB-4: one loopback request's head. `Ok(None)` ignores the request (wrong
+/// method or path) and keeps listening; `Err` ends the sign-in; `Ok(Some(code))` accepts.
+pub(crate) fn parse_callback(request: &[u8], expected_state: &str) -> Result<Option<Secret>> {
+    let request = std::str::from_utf8(request)
+        .map_err(|_| AuthError::new(ErrorCode::InvalidTokenResponse))?;
+    let first = request.lines().next().unwrap_or_default();
+    let mut pieces = first.split_whitespace();
+    if pieces.next() != Some("GET") {
+        return Ok(None);
+    }
+    let path = pieces.next().ok_or_else(|| AuthError::new(ErrorCode::InvalidTokenResponse))?;
+    if path.split('?').next() != Some("/") {
+        return Ok(None);
+    }
+    let url = Url::parse(&format!("http://127.0.0.1{path}"))
+        .map_err(|_| AuthError::new(ErrorCode::InvalidTokenResponse))?;
+    let pairs: Vec<_> = url.query_pairs().collect();
+    let states: Vec<_> = pairs.iter().filter(|(k, _)| k == "state").collect();
+    if states.len() != 1 || states[0].1 != expected_state {
+        return fail(ErrorCode::IdentityVerificationFailed);
+    }
+    if pairs.iter().any(|(k, _)| k == "error") {
+        return fail(ErrorCode::AccessDenied);
+    }
+    let codes: Vec<_> = pairs.iter().filter(|(k, _)| k == "code").collect();
+    if codes.len() != 1 || codes[0].1.is_empty() {
+        return fail(ErrorCode::InvalidTokenResponse);
+    }
+    Ok(Some(Secret::new(codes[0].1.to_string())))
+}
+
+/// Spec CB-5: RFC 7636 S256 code challenge.
+pub(crate) fn pkce_challenge(verifier: &str) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+}
+
+#[cfg(test)]
+#[path = "callback_conformance.rs"]
+mod callback_conformance;

@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 45534f0b37b2427a249018e0ff8244a29266660b84f9930d7724a9f87f506665 # shrinks to ops = [Batch([(0, false)]), Fail(true), Batch([(0, true), (1, false)])]
