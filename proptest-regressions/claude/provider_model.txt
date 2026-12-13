@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 46bed19dcb8bbfbb0f73705e3e58de5f361b9f8da1896239bdb30edf9b63a22c # shrinks to expires_in = None, ops = [Pair { force_a: false, force_b: true }]
+cc cc930d41aa9cd8e76978e2e93bbf724f41c738e20583a5dfc351ba098d5e1f64 # shrinks to expires_in = None, ops = [AcquireWith { hook: CancelAfter, force: true }]

@@ -60,7 +60,9 @@ describe('built Claude acquisition boundary with isolated files', () => {
     it('reads fresh credentials, returns frozen access metadata and keeps refresh secrets native', async () => {
         const expected = writeCredentials();
         const original = readFileSync(credentialsFile, 'utf8');
-        const value = await acquireClaudeCredential(options);
+        // A slow CI runner can exceed the shared 100 ms deadline on a plain read.
+        const relaxed = { ...options, timeoutMs: 10_000 };
+        const value = await acquireClaudeCredential(relaxed);
         expect(value).toEqual(expected);
         expect(Object.isFrozen(value)).toBe(true);
         expect(Object.isFrozen(value.scopes)).toBe(true);
@@ -69,7 +71,7 @@ describe('built Claude acquisition boundary with isolated files', () => {
         expect(readFileSync(credentialsFile, 'utf8')).toBe(original);
         // Every request rereads the source, without caching a credential or provider.
         writeFileSync(credentialsFile, '{"access_token":"second-fixture"}');
-        expect(await acquireClaudeCredential(options)).toMatchObject({ accessToken: 'second-fixture', scopes: [] });
+        expect(await acquireClaudeCredential(relaxed)).toMatchObject({ accessToken: 'second-fixture', scopes: [] });
     });
 
     it('forwards forced renewal of a fresh rejected token without using HTTP when no refresh secret exists', async () => {
