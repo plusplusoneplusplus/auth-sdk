@@ -411,3 +411,112 @@ fn mints_a_connect_token_and_explains_a_missing_tunnel() {
         assert!(err.message.contains("devtunnel host <id>"));
     });
 }
+
+#[test]
+// spec: PA-1
+fn the_default_window_is_three_minutes() {
+    assert_eq!(DEFAULT_WINDOW_MS, 3 * 60_000);
+}
+
+#[test]
+// spec: PA-9
+fn too_many_wrong_codes_lock_pairing_for_a_minute() {
+    let env = Env::new();
+    let pairings = env.pairings();
+    let opened = pairings.open(PairingMode::Tunnel, 4000).unwrap();
+    for _ in 0..MAX_FAILED_CLAIMS {
+        assert_eq!(pairings.peek("guess").unwrap_err().kind, PairingErrorKind::PermissionDenied);
+    }
+    // Locked: even the right code waits, and so does claim.
+    assert_eq!(pairings.peek(&opened.secret).unwrap_err().kind, PairingErrorKind::Unavailable);
+    assert_eq!(
+        pairings.claim(&opened.secret, "p", None, 4000).unwrap_err().kind,
+        PairingErrorKind::Unavailable
+    );
+    env.advance(FAILURE_PERIOD_MS);
+    assert_eq!(pairings.peek(&opened.secret).unwrap(), PairingMode::Tunnel);
+    assert!(pairings.claim(&opened.secret, "p", None, 4000).is_ok());
+}
+
+#[test]
+// spec: PA-2, PA-3
+fn the_one_time_key_and_the_phone_key_may_forward_to_different_ports() {
+    let env = Env::new();
+    let pairings = env.pairings();
+    let opened = pairings.open(PairingMode::Ssh, 4100).unwrap();
+    assert!(env.key_lines()[0].contains("permitopen=\"127.0.0.1:4100\""));
+    let key = phone_key();
+    pairings.claim(&opened.secret, "p", Some(&key), 4000).unwrap();
+    let lines = env.key_lines();
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].contains("permitopen=\"127.0.0.1:4000\""));
+}
+
+#[test]
+// spec: PA-10
+fn tailnet_addresses() {
+    use gate::is_tailnet_address;
+    for yes in [
+        "100.64.0.1",
+        "100.127.255.254",
+        "::ffff:100.100.1.2",
+        "fd7a:115c:a1e0::1",
+        "[fd7a:115c:a1e0:ab12::5]",
+        "fd7a:115c:a1e0::1%utun4",
+    ] {
+        assert!(is_tailnet_address(yes), "{yes}");
+    }
+    for no in [
+        "100.63.255.255",
+        "100.128.0.1",
+        "127.0.0.1",
+        "::1",
+        "::ffff:127.0.0.1",
+        "192.168.1.4",
+        "fd7a:115c:a1e1::1",
+        "",
+        "nonsense",
+    ] {
+        assert!(!is_tailnet_address(no), "{no}");
+    }
+}
+
+#[test]
+// spec: PA-11, PA-12
+fn the_phone_gate_lets_paired_phones_in_but_never_to_device_admin() {
+    use gate::{Door, PhoneGate, Verdict};
+    let env = Env::new();
+    let pairings = env.pairings();
+    let ts = pairings.open(PairingMode::Tailscale, 4000).unwrap();
+    let phone = pairings.claim(&ts.secret, "tail", None, 4000).unwrap();
+    let header = format!("{} {}", phone.device.id, phone.device_secret);
+    let gate = PhoneGate::new(&env.data_dir());
+    let create = "/rpc/coc.v1.ServerService/CreateDevice";
+    let other = "/rpc/coc.v1.ProcessService/ListProcesses";
+
+    assert_eq!(gate.check(Door::Tailnet, create, None), Verdict::Allow);
+    assert_eq!(gate.check(Door::Tailnet, other, None), Verdict::Unauthenticated);
+    assert_eq!(gate.check(Door::Tailnet, other, Some("dev-x wrong")), Verdict::Unauthenticated);
+    assert_eq!(gate.check(Door::Tailnet, other, Some(&header)), Verdict::Allow);
+    assert_eq!(gate.check(Door::Tailnet, "/api/processes?x=1", Some(&header)), Verdict::Allow);
+    for admin in [
+        "/rpc/coc.v1.ServerService/CreatePairing",
+        "/rpc/coc.v1.ServerService/DeletePairing",
+        "/rpc/coc.v1.ServerService/ListDevices",
+        "/rpc/coc.v1.ServerService/DeleteDevice?x",
+        "/rpc//coc.v1.ServerService//createpairing/",
+        "/rpc/coc.v1.ServerService/%43reatePairing",
+        "/coc.v1.ServerService/CreatePairing",
+    ] {
+        assert_eq!(gate.check(Door::Tailnet, admin, Some(&header)), Verdict::Forbidden, "{admin}");
+        assert_eq!(gate.check(Door::PairingPort, admin, None), Verdict::Forbidden, "{admin}");
+    }
+
+    assert_eq!(gate.check(Door::PairingPort, create, None), Verdict::Allow);
+    assert_eq!(gate.check(Door::PairingPort, other, Some(&header)), Verdict::Forbidden);
+    assert_eq!(gate.check(Door::PairingPort, "/", None), Verdict::Forbidden);
+    assert_eq!(
+        gate.check(Door::PairingPort, "/rpc/coc.v1.ServerService/CreateDevice/x", None),
+        Verdict::Forbidden
+    );
+}

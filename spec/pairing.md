@@ -1,20 +1,21 @@
 # Phone pairing (`PA`)
 
-Code: `src/pairing/mod.rs`, `src/pairing/ssh.rs`, `src/pairing/tunnel.rs`.
+Code: `src/pairing/mod.rs`, `src/pairing/ssh.rs`, `src/pairing/tunnel.rs`, `src/pairing/gate.rs`.
 
 A CoC server pairs phones by QR code. A pairing window hands the phone a one-time secret
 (and, for SSH, a one-time key); the phone trades it for a device secret.
 
-- **PA-1** A pairing window lasts the configured time (10 minutes by default) and is used at
+- **PA-1** A pairing window lasts the configured time (3 minutes by default) and is used at
   most once. Claiming with an unknown, used or expired secret fails with `PermissionDenied`.
   Secrets are compared through their sha256 in constant time.
 - **PA-2** An SSH window adds one `authorized_keys` line for a fresh Ed25519 key, restricted
-  to `restrict,port-forwarding,permitopen="127.0.0.1:<port>"` and tagged
+  to `restrict,port-forwarding,permitopen="127.0.0.1:<port>"` (the port given when the window
+  opens: CoC passes its pairing-only port) and tagged
   `coc-pairing-<window id>`. The line is removed when the window is claimed, closed, swept
   after expiry, or found at start-up (a window never outlives the process).
 - **PA-3** Claiming an SSH window requires the phone's own `ecdsa-sha2-nistp256` or
   `ssh-ed25519` key whose embedded type matches its prefix; it is stored without its comment,
-  with the same restriction, tagged `coc-device-<device id>`. Any other key fails with
+  with the same restriction to the port given when claiming, tagged `coc-device-<device id>`. Any other key fails with
   `InvalidArgument` and leaves the window open.
 - **PA-4** `devices.json` keeps the layout `{"devices":[{id, name, mode, pairedAt, lastSeenAt,
   secretHash}]}` (mode `ssh`, `tunnel` or `tailscale`; times as JavaScript ISO strings), is
@@ -33,3 +34,15 @@ A CoC server pairs phones by QR code. A pairing window hands the phone a one-tim
 - **PA-8** A connect token is minted with `devtunnel token <id> --scopes connect`; its expiry
   is the JWT `exp`, else one hour. No tunnel fails with `FailedPrecondition` naming how to
   host one.
+- **PA-9** After `MAX_FAILED_CLAIMS` (10) wrong pairing codes within `FAILURE_PERIOD_MS`
+  (one minute), `peek` and `claim` fail with `Unavailable` for every code, right ones included,
+  until the oldest failure is a minute old.
+- **PA-10** Tailscale addresses are 100.64.0.0/10 and fd7a:115c:a1e0::/48, also written as
+  IPv4-mapped IPv6, in brackets or with a zone; anything unparsable is not one.
+- **PA-11** On the tailnet door, `/rpc/coc.v1.ServerService/CreateDevice` is open; everything
+  else needs a valid Tailscale device header, else `Unauthenticated`. On the pairing port, only
+  that exact path is allowed; everything else is `Forbidden`.
+- **PA-12** The device-admin methods (`CreatePairing`, `DeletePairing`, `ListDevices`,
+  `DeleteDevice` of `coc.v1.ServerService`) are `Forbidden` on every phone door, with or without
+  a device secret, however the path is spelled (case, `%XX` escapes, extra slashes, prefix,
+  query).

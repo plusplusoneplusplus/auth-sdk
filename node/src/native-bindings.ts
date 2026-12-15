@@ -75,6 +75,15 @@ export declare class NativePairings {
   remove(id: string): void
 }
 
+/**
+ * Decides requests that came through a phone-facing door: `door` is `tailnet`
+ * or `pairing`; the answer is `allow`, `unauthenticated` or `forbidden`.
+ */
+export declare class NativePhoneGate {
+  constructor(dataDir: string)
+  check(door: string, path: string, header?: string | undefined | null): string
+}
+
 export interface ClaimedPairedDevice {
   device: PairedDevice
   deviceSecret: string
@@ -111,6 +120,9 @@ export interface GitHubCredentialSnapshot {
 
 /** True when a phone paired with `mode` is in `<dataDir>/devices.json`. */
 export declare function hasPairedDevices(dataDir: string, modeValue: string): boolean
+
+/** True for a Tailscale peer address (100.64.0.0/10, fd7a:115c:a1e0::/48, IPv4-mapped too). */
+export declare function isTailnetAddress(address: string): boolean
 
 export interface MicrosoftAccount {
   id: string
