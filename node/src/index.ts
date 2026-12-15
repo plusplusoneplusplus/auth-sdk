@@ -34,8 +34,9 @@ export type {
     MicrosoftTokenSource,
 } from './auth';
 export {
-    createDeviceCheck, decodePairingError, hasPairedDevices, loadNativePairing, mintTunnelAccess, PairingError, Pairings,
+    createDeviceCheck, createPhoneGate, decodePairingError, hasPairedDevices, isTailnetAddress, loadNativePairing, mintTunnelAccess, PairingError, Pairings,
 } from './pairing';
 export type {
-    ClaimedPairedDevice, OpenedPairingWindow, PairedDevice, PairingErrorKind, PairingMode, PairingOptions, TunnelAccess,
+    ClaimedPairedDevice, OpenedPairingWindow, PairedDevice, PairingErrorKind, PairingMode, PairingOptions, PhoneDoor,
+    PhoneGateVerdict, TunnelAccess,
 } from './pairing';

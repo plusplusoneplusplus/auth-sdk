@@ -2,7 +2,9 @@
 //! Tunnel connect tokens. Errors read `[pairing:<Kind>] <message>`.
 
 use auth::pairing::{
-    self, tunnel, ClaimedDevice, DeviceCheck, OpenedPairing, PairingConfig, PairingError,
+    self,
+    gate::{Door, PhoneGate, Verdict},
+    tunnel, ClaimedDevice, DeviceCheck, OpenedPairing, PairingConfig, PairingError,
     PairingErrorKind, PairingMode, Pairings, StoredDevice,
 };
 use napi::{Error, Result};
@@ -232,6 +234,46 @@ impl NativeDeviceCheck {
     pub fn check(&self, header: Option<String>) -> bool {
         self.inner.check(header.as_deref())
     }
+}
+
+/// Decides requests that came through a phone-facing door: `door` is `tailnet`
+/// or `pairing`; the answer is `allow`, `unauthenticated` or `forbidden`.
+#[napi]
+pub struct NativePhoneGate {
+    inner: PhoneGate,
+}
+
+#[napi]
+impl NativePhoneGate {
+    #[napi(constructor)]
+    pub fn new(data_dir: String) -> Self {
+        Self { inner: PhoneGate::new(&PathBuf::from(data_dir)) }
+    }
+
+    #[napi]
+    pub fn check(&self, door: String, path: String, header: Option<String>) -> Result<String> {
+        let door = match door.as_str() {
+            "tailnet" => Door::Tailnet,
+            "pairing" => Door::PairingPort,
+            _ => {
+                return Err(Error::from_reason(format!(
+                    "[pairing:InvalidArgument] unknown phone door {door}"
+                )))
+            }
+        };
+        Ok(match self.inner.check(door, &path, header.as_deref()) {
+            Verdict::Allow => "allow",
+            Verdict::Unauthenticated => "unauthenticated",
+            Verdict::Forbidden => "forbidden",
+        }
+        .to_owned())
+    }
+}
+
+/// True for a Tailscale peer address (100.64.0.0/10, fd7a:115c:a1e0::/48, IPv4-mapped too).
+#[napi]
+pub fn is_tailnet_address(address: String) -> bool {
+    pairing::gate::is_tailnet_address(&address)
 }
 
 /// True when a phone paired with `mode` is in `<dataDir>/devices.json`.

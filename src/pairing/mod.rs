@@ -9,9 +9,12 @@
 //! - **Tailscale**: phones send `<device id> <device secret>` on every request,
 //!   checked by [`DeviceCheck`].
 //!
+//! [`gate`] decides what a request arriving through a phone-facing door may do.
+//!
 //! State lives in `<data dir>/devices.json` (secrets stored as sha256 only,
 //! mode 0600); open windows live in memory and end on expiry or restart.
 
+pub mod gate;
 mod ssh;
 pub mod tunnel;
 
@@ -25,7 +28,7 @@ use base64::Engine;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -34,8 +37,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const DEVICES_FILE: &str = "devices.json";
 const BOOTSTRAP_TAG: &str = "coc-pairing-";
 const DEVICE_TAG: &str = "coc-device-";
-/// Default pairing window: 10 minutes.
-pub const DEFAULT_WINDOW_MS: u64 = 10 * 60_000;
+/// Default pairing window: 3 minutes, long enough to scan, short enough to leak little.
+pub const DEFAULT_WINDOW_MS: u64 = 3 * 60_000;
+/// Wrong pairing codes tolerated per [`FAILURE_PERIOD_MS`] before every claim is refused.
+pub const MAX_FAILED_CLAIMS: usize = 10;
+pub const FAILURE_PERIOD_MS: u64 = 60_000;
 
 /// Why a pairing call failed. `kind` maps onto an RPC status code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,6 +269,8 @@ pub fn has_devices(data_dir: &Path, mode: PairingMode) -> bool {
 pub struct Pairings {
     config: PairingConfig,
     windows: Mutex<HashMap<String, Window>>,
+    /// When recent wrong pairing codes were tried (newest last).
+    failures: Mutex<VecDeque<u64>>,
 }
 
 impl Pairings {
@@ -273,7 +281,7 @@ impl Pairings {
                 lines.into_iter().filter(|l| !l.contains(&format!(" {BOOTSTRAP_TAG}"))).collect()
             });
         }
-        Self { config, windows: Mutex::new(HashMap::new()) }
+        Self { config, windows: Mutex::new(HashMap::new()), failures: Mutex::new(VecDeque::new()) }
     }
 
     fn now(&self) -> u64 {
@@ -311,7 +319,7 @@ impl Pairings {
     }
 
     /// Open a pairing window. For SSH this adds a one-time key that may only
-    /// forward to `127.0.0.1:<port>`.
+    /// forward to `127.0.0.1:<port>`: pass the pairing-only port, not the server's.
     pub fn open(&self, mode: PairingMode, port: u16) -> Result<OpenedPairing> {
         let id = random_id("pair-");
         let secret = random_token(24);
@@ -355,16 +363,38 @@ impl Pairings {
         }
     }
 
+    /// The id of the open window `secret` belongs to. Too many wrong codes in a
+    /// row lock pairing for a minute, open windows included.
+    fn find_window(&self, windows: &HashMap<String, Window>, secret: &str) -> Result<String> {
+        let now = self.now();
+        let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        while failures.front().is_some_and(|at| now.saturating_sub(*at) >= FAILURE_PERIOD_MS) {
+            failures.pop_front();
+        }
+        if failures.len() >= MAX_FAILED_CLAIMS {
+            return Err(PairingError::new(
+                PairingErrorKind::Unavailable,
+                "too many wrong pairing codes; try again in a minute",
+            ));
+        }
+        match windows.values().find(|w| same_secret(&w.secret, secret)) {
+            Some(w) => Ok(w.id.clone()),
+            None => {
+                failures.push_back(now);
+                Err(PairingError::new(
+                    PairingErrorKind::PermissionDenied,
+                    "pairing code is unknown or expired",
+                ))
+            }
+        }
+    }
+
     /// The mode of the open window `secret` belongs to, without using it up.
     pub fn peek(&self, secret: &str) -> Result<PairingMode> {
         let mut windows = self.windows.lock().unwrap_or_else(|e| e.into_inner());
         self.sweep_locked(&mut windows);
-        windows.values().find(|w| same_secret(&w.secret, secret)).map(|w| w.mode).ok_or_else(|| {
-            PairingError::new(
-                PairingErrorKind::PermissionDenied,
-                "pairing code is unknown or expired",
-            )
-        })
+        let id = self.find_window(&windows, secret)?;
+        Ok(windows[&id].mode)
     }
 
     /// Use up a window: register the phone, swap an SSH phone's one-time key for
@@ -378,16 +408,7 @@ impl Pairings {
     ) -> Result<ClaimedDevice> {
         let mut windows = self.windows.lock().unwrap_or_else(|e| e.into_inner());
         self.sweep_locked(&mut windows);
-        let id = windows
-            .values()
-            .find(|w| same_secret(&w.secret, secret))
-            .map(|w| w.id.clone())
-            .ok_or_else(|| {
-                PairingError::new(
-                    PairingErrorKind::PermissionDenied,
-                    "pairing code is unknown or expired",
-                )
-            })?;
+        let id = self.find_window(&windows, secret)?;
         let window = &windows[&id];
         let phone_key = if window.mode == PairingMode::Ssh {
             Some(parse_phone_key(public_key.unwrap_or(""))?)

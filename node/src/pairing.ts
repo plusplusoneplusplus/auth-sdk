@@ -38,16 +38,18 @@ export function decodePairingError(error: unknown): never {
     throw error;
 }
 
-type PairingBindings = Pick<typeof Bindings, 'NativePairings' | 'NativeDeviceCheck' | 'hasPairedDevices' | 'mintTunnelAccess'>;
+type PairingBindings = Pick<typeof Bindings,
+    'NativePairings' | 'NativeDeviceCheck' | 'NativePhoneGate' | 'isTailnetAddress' | 'hasPairedDevices' | 'mintTunnelAccess'>;
 
 export function loadNativePairing(): PairingBindings {
     const addon = loadNativeAddon() as Partial<PairingBindings>;
-    const { NativePairings, NativeDeviceCheck, hasPairedDevices, mintTunnelAccess } = addon;
+    const { NativePairings, NativeDeviceCheck, NativePhoneGate, isTailnetAddress, hasPairedDevices, mintTunnelAccess } = addon;
     if (typeof NativePairings !== 'function' || typeof NativeDeviceCheck !== 'function'
+        || typeof NativePhoneGate !== 'function' || typeof isTailnetAddress !== 'function'
         || typeof hasPairedDevices !== 'function' || typeof mintTunnelAccess !== 'function') {
         throw new NativeAddonLoadError(`auth-sdk: missing phone pairing capability. ${REBUILD_HINT}`);
     }
-    return { NativePairings, NativeDeviceCheck, hasPairedDevices, mintTunnelAccess };
+    return { NativePairings, NativeDeviceCheck, NativePhoneGate, isTailnetAddress, hasPairedDevices, mintTunnelAccess };
 }
 
 const call = <T>(fn: () => T): T => {
@@ -108,6 +110,26 @@ export function createDeviceCheck(dataDir: string, mode: PairingMode): (header: 
     const { NativeDeviceCheck } = loadNativePairing();
     const check = call(() => new NativeDeviceCheck(dataDir, mode));
     return header => check.check(header);
+}
+
+/** A phone-facing door: the tailnet, or the loopback port SSH one-time keys forward to. */
+export type PhoneDoor = 'tailnet' | 'pairing';
+export type PhoneGateVerdict = 'allow' | 'unauthenticated' | 'forbidden';
+
+/**
+ * Decides requests that came through a phone-facing door. Tailnet: CreateDevice
+ * is open, the rest needs a paired Tailscale phone's `X-Coc-Device`. Pairing
+ * port: CreateDevice only. Device-admin methods are forbidden on every door.
+ */
+export function createPhoneGate(dataDir: string): (door: PhoneDoor, path: string, header: string | undefined) => PhoneGateVerdict {
+    const { NativePhoneGate } = loadNativePairing();
+    const gate = new NativePhoneGate(dataDir);
+    return (door, path, header) => call(() => gate.check(door, path, header)) as PhoneGateVerdict;
+}
+
+/** True for a Tailscale peer address (100.64.0.0/10, fd7a:115c:a1e0::/48, IPv4-mapped too). */
+export function isTailnetAddress(address: string): boolean {
+    return loadNativePairing().isTailnetAddress(address);
 }
 
 /** True when a phone paired with `mode` is in `<dataDir>/devices.json`. */

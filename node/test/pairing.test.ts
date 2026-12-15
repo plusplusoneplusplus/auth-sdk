@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createDeviceCheck, hasPairedDevices, mintTunnelAccess, PairingError, Pairings } from '../src/pairing';
+import { createDeviceCheck, createPhoneGate, hasPairedDevices, isTailnetAddress, mintTunnelAccess, PairingError, Pairings } from '../src/pairing';
 
 let dir: string;
 let options: { dataDir: string; authorizedKeysPath: string; hostKeyDir: string };
@@ -76,5 +76,28 @@ describe('mintTunnelAccess', () => {
     it('explains how to host a tunnel when none shares the server', async () => {
         await expect(mintTunnelAccess({ dataDir: options.dataDir, port: 4000, env: { PATH: '' } }))
             .rejects.toMatchObject({ kind: 'FailedPrecondition', message: expect.stringContaining('devtunnel host <id>') });
+    });
+});
+
+describe('phone gate', () => {
+    it('lets paired Tailscale phones in but keeps every phone out of device admin', () => {
+        const pairings = new Pairings(options);
+        const window = pairings.open('tailscale', 4000);
+        const { device, deviceSecret } = pairings.claim(window.secret, 'p', undefined, 4000);
+        const gate = createPhoneGate(options.dataDir);
+        const header = `${device.id} ${deviceSecret}`;
+        expect(gate('tailnet', '/rpc/coc.v1.ServerService/CreateDevice', undefined)).toBe('allow');
+        expect(gate('tailnet', '/api/processes', undefined)).toBe('unauthenticated');
+        expect(gate('tailnet', '/api/processes', header)).toBe('allow');
+        expect(gate('tailnet', '/rpc/coc.v1.ServerService/CreatePairing', header)).toBe('forbidden');
+        expect(gate('pairing', '/rpc/coc.v1.ServerService/CreateDevice', undefined)).toBe('allow');
+        expect(gate('pairing', '/api/processes', header)).toBe('forbidden');
+        expect(() => gate('elsewhere' as never, '/', undefined)).toThrow(expect.objectContaining({ kind: 'InvalidArgument' }));
+    });
+
+    it('recognises Tailscale addresses', () => {
+        expect(isTailnetAddress('100.101.2.3')).toBe(true);
+        expect(isTailnetAddress('::ffff:100.101.2.3')).toBe(true);
+        expect(isTailnetAddress('127.0.0.1')).toBe(false);
     });
 });
