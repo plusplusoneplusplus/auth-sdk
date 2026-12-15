@@ -14,6 +14,12 @@ export declare class NativeClaudeCredentialRequest {
   cancel(): void
 }
 
+/** Checks `<device id> <device secret>` headers for one mode against devices.json. */
+export declare class NativeDeviceCheck {
+  constructor(dataDir: string, modeValue: string)
+  check(header?: string | undefined | null): boolean
+}
+
 /** One request, one cancellation token; never a cached provider or shared cancellation scope. */
 export declare class NativeGitHubCredentialRequest {
   static copilotCliConfig(configPath: string, account?: GitHubAccount | undefined | null, timeoutMs?: number | undefined | null): NativeGitHubCredentialRequest
@@ -49,6 +55,31 @@ export declare class NativeMicrosoftTokenProvider {
   dispose(): void
 }
 
+/** Pairing windows (in memory) and the paired-device list (devices.json) for one server. */
+export declare class NativePairings {
+  /** Removes one-time SSH keys a previous run left behind. */
+  constructor(options: PairingOptions)
+  /** Open a window; SSH adds a one-time key that may only forward to `127.0.0.1:<port>`. */
+  open(modeValue: string, cocPort: number): OpenedPairingWindow
+  close(id: string): void
+  closeAll(): void
+  sweep(): void
+  hasOpenWindows(): boolean
+  /** The mode of the open window `secret` belongs to, without using it up. */
+  peek(secret: string): string
+  /** Use up a window and register the phone. SSH needs the phone's public key. */
+  claim(secret: string, name: string, publicKey: string | undefined | null, cocPort: number): ClaimedPairedDevice
+  /** Check a device's id and secret for its mode, and note that it was seen. */
+  authenticate(deviceId: string, deviceSecret: string, modeValue: string): PairedDevice
+  list(): Array<PairedDevice>
+  remove(id: string): void
+}
+
+export interface ClaimedPairedDevice {
+  device: PairedDevice
+  deviceSecret: string
+}
+
 export interface ClaudeCredentialOptions {
   homeDir: string
   coordinationDirectory: string
@@ -77,6 +108,9 @@ export interface GitHubCredentialSnapshot {
   login: string
   token: string
 }
+
+/** True when a phone paired with `mode` is in `<dataDir>/devices.json`. */
+export declare function hasPairedDevices(dataDir: string, modeValue: string): boolean
 
 export interface MicrosoftAccount {
   id: string
@@ -147,4 +181,53 @@ export interface MicrosoftToken {
   target: string
   account: MicrosoftAccount
   grantedScopes?: Array<string>
+}
+
+/**
+ * Find the Dev Tunnel sharing this server and mint a connect token with the
+ * `devtunnel` CLI's own sign-in. Runs off the JS thread.
+ */
+export declare function mintTunnelAccess(options: TunnelAccessOptions): Promise<NativeTunnelAccess>
+
+export interface NativeTunnelAccess {
+  url: string
+  token: string
+  expiresAtMs: number
+}
+
+export interface OpenedPairingWindow {
+  id: string
+  secret: string
+  expiresAtMs: number
+  ssh?: SshPairingWindow
+}
+
+export interface PairedDevice {
+  id: string
+  name: string
+  /** `ssh`, `tunnel` or `tailscale`. */
+  mode: string
+  pairedAt: string
+  lastSeenAt: string
+}
+
+export interface PairingOptions {
+  dataDir: string
+  authorizedKeysPath: string
+  hostKeyDir: string
+  /** Default 10 minutes. */
+  windowMs?: number
+}
+
+export interface SshPairingWindow {
+  hostKeyFingerprints: Array<string>
+  /** One-time Ed25519 seed, base64. */
+  bootstrapKey: string
+}
+
+export interface TunnelAccessOptions {
+  dataDir: string
+  port: number
+  /** Default: the process environment. */
+  env?: Record<string, string>
 }

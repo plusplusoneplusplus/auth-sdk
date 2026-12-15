@@ -8,6 +8,7 @@ Standalone Rust crate (`auth`) providing an authentication library and CLI. It h
 | `auth::microsoft` | Microsoft OAuth (public, US Gov, China clouds), browser/device sign-in, Azure CLI acquisition |
 | `auth::github` | Device-flow sign-in for a caller-owned OAuth app or GitHub App; reads an explicitly selected Copilot CLI or GitHub CLI credential |
 | `auth::claude` | Reads, refreshes, and persists Claude Code OAuth credentials |
+| `auth::pairing` | CoC phone pairing: QR pairing windows, paired devices, SSH one-time keys, per-request device check, Dev Tunnel connect tokens |
 | `contracts`, `storage` | Shared `Account`, `Token`, `Secret`, `Clock`, `AuthError`; `CredentialStore`, `OsCredentialStore`, `AuthSdkCredentialStore` |
 
 New vendors get their own module on top of `oauth`, not a shared options object.
@@ -29,6 +30,8 @@ Lifecycle: a token is usable while `expiresAt > now + margin` (default 60 s). `n
 **Claude.** Sources in order: an explicit credentials file (exclusive when set, e.g. `$CLAUDE_CREDENTIALS_FILE`), `~/.claude/.credentials.json`, then macOS Keychain `Claude Code-credentials` via `/usr/bin/security`. `acquire_token` pins the source, takes its advisory lock, re-reads, and refreshes only if still within the 5-minute margin (or `force_refresh`). Rotated tokens are saved to the same source before being returned; Keychain failures never redirect to a file, sibling JSON keys survive, and an external token replacement returns `AccountMismatch`. A failed save never returns the rotated token. External writers such as the Claude CLI do not share the lock.
 
 **Storage.** `AuthSdkCredentialStore` enforces `auth-sdk:v1:<64 hex>` keys over OS stores (Windows Credential Manager, macOS Keychain, Linux Secret Service). No plaintext fallback; locked or denied stores fail without prompting. Callers supply a private local coordination directory (Unix mode excludes group/other; Windows needs a private ACL) and must use one stable spelling across processes. OS credential transactions in progress are non-preemptible, so disposal waits for them.
+
+**Pairing.** A window lasts 10 minutes by default and is used once. SSH windows add a one-time Ed25519 key that may only forward to `127.0.0.1:<port>` and is removed on claim, close, expiry or restart; the phone's own key replaces it with the same restriction. `<data dir>/devices.json` (mode 0600) stores device secrets as sha256 only. Dev Tunnel tokens come from the `devtunnel` CLI's own sign-in (`devtunnel token <id> --scopes connect`). See [`spec/pairing.md`](spec/pairing.md).
 
 Registrations, consent, and per-resource access (Graph, Teams MCP, IC3, ADO, Kusto) are the caller's responsibility.
 
@@ -59,7 +62,7 @@ Replace `device` with `browser` for a PKCE URL. Output is JSON Lines with secret
 
 `node/` holds the N-API bindings: the `auth-node` crate (Microsoft OAuth
 sign-in and token providers, refresh-token exchange, Claude and GitHub
-credentials) and a TypeScript wrapper over it.
+credentials, CoC phone pairing) and a TypeScript wrapper over it.
 
 ```sh
 cd node

@@ -8,6 +8,7 @@ mod contracts;
 pub mod github;
 pub mod microsoft;
 pub mod oauth;
+pub mod pairing;
 mod process;
 mod storage;
 
