@@ -1,6 +1,7 @@
 /**
  * Node bindings for auth-sdk: Microsoft OAuth sign-in and token providers,
- * Microsoft refresh-token exchange, Claude credentials and GitHub credentials.
+ * Microsoft refresh-token exchange, Claude credentials, GitHub credentials and
+ * CoC phone pairing.
  *
  * The native code is the `auth-node` crate in this folder. A host addon that
  * links it hands its module over with {@link configureNativeAddon}; otherwise
@@ -32,3 +33,9 @@ export type {
     MicrosoftTokenProviderOptions,
     MicrosoftTokenSource,
 } from './auth';
+export {
+    createDeviceCheck, decodePairingError, hasPairedDevices, loadNativePairing, mintTunnelAccess, PairingError, Pairings,
+} from './pairing';
+export type {
+    ClaimedPairedDevice, OpenedPairingWindow, PairedDevice, PairingErrorKind, PairingMode, PairingOptions, TunnelAccess,
+} from './pairing';

@@ -27,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 
 mod claude;
 mod github;
+pub mod pairing;
 mod refresh;
 
 fn error(error: AuthError) -> Error {
