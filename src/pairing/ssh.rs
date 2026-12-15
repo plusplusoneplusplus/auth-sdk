@@ -24,7 +24,10 @@ pub struct BootstrapKey {
 }
 
 pub fn generate_bootstrap_key() -> BootstrapKey {
-    let signing = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+    let mut seed = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut seed);
+    let signing = ed25519_dalek::SigningKey::from_bytes(&seed);
+    seed.fill(0);
     let mut blob = ssh_string(b"ssh-ed25519");
     blob.extend(ssh_string(signing.verifying_key().as_bytes()));
     BootstrapKey {
