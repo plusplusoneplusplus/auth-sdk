@@ -236,8 +236,8 @@ impl NativeDeviceCheck {
     }
 }
 
-/// Decides requests that came through a phone-facing door: `door` is `tailnet`
-/// or `pairing`; the answer is `allow`, `unauthenticated` or `forbidden`.
+/// Decides requests that came through a phone-facing door: `door` is `tailnet`,
+/// `pairing` or `tunnel`; the answer is `allow`, `unauthenticated` or `forbidden`.
 #[napi]
 pub struct NativePhoneGate {
     inner: PhoneGate,
@@ -255,6 +255,7 @@ impl NativePhoneGate {
         let door = match door.as_str() {
             "tailnet" => Door::Tailnet,
             "pairing" => Door::PairingPort,
+            "tunnel" => Door::TunnelPhone,
             _ => {
                 return Err(Error::from_reason(format!(
                     "[pairing:InvalidArgument] unknown phone door {door}"
@@ -321,6 +322,71 @@ pub async fn mint_tunnel_access(options: TunnelAccessOptions) -> Result<NativeTu
         url: a.url,
         token: a.token,
         expires_at_ms: a.expires_at_ms as f64,
+    })
+    .map_err(pairing_error)
+}
+
+#[napi(object)]
+pub struct PhoneAccessOptions {
+    pub data_dir: String,
+    /// The CoC server's own port (finds the tunnel).
+    pub port: u32,
+    /// The loopback port phones reach through the tunnel.
+    pub phone_port: u32,
+    /// Hand out a tunnel-wide token when a port token can't be minted. Default false.
+    pub allow_tunnel_fallback: Option<bool>,
+    /// Default: the process environment.
+    pub env: Option<HashMap<String, String>>,
+}
+
+#[napi(object)]
+pub struct NativePhoneTunnelAccess {
+    pub url: String,
+    pub token: String,
+    pub expires_at_ms: f64,
+    /// `port` or `tunnel`.
+    pub scope: String,
+    pub fallback_reason: Option<String>,
+}
+
+/// Make sure the phone port is on this server's tunnel and mint a connect token
+/// limited to it (see `auth::pairing::tunnel::mint_phone_access`). Runs off the JS thread.
+#[napi]
+pub async fn mint_phone_tunnel_access(
+    options: PhoneAccessOptions,
+) -> Result<NativePhoneTunnelAccess> {
+    let coc_port = port(options.port)?;
+    let phone_port = port(options.phone_port)?;
+    tokio::task::spawn_blocking(move || {
+        let env = options.env.unwrap_or_else(|| std::env::vars().collect());
+        let deps = tunnel::TunnelDeps {
+            data_dir: &PathBuf::from(options.data_dir),
+            port: coc_port,
+            cli: tunnel::find_devtunnel_cli(&env),
+            env,
+            run: &tunnel::run_cli,
+            list_processes: &tunnel::list_process_command_lines,
+            now_ms: (pairing::system_clock())(),
+        };
+        tunnel::mint_phone_access(
+            &deps,
+            phone_port,
+            &tunnel::fetch_port_connect_token,
+            options.allow_tunnel_fallback.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(|e| Error::from_reason(format!("[pairing:Unavailable] {e}")))?
+    .map(|a| NativePhoneTunnelAccess {
+        url: a.url,
+        token: a.token,
+        expires_at_ms: a.expires_at_ms as f64,
+        scope: match a.scope {
+            tunnel::TokenScope::Port => "port",
+            tunnel::TokenScope::Tunnel => "tunnel",
+        }
+        .to_owned(),
+        fallback_reason: a.fallback_reason,
     })
     .map_err(pairing_error)
 }

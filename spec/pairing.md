@@ -46,3 +46,14 @@ A CoC server pairs phones by QR code. A pairing window hands the phone a one-tim
   `DeleteDevice` of `coc.v1.ServerService`) are `Forbidden` on every phone door, with or without
   a device secret, however the path is spelled (case, `%XX` escapes, extra slashes, prefix,
   query).
+- **PA-13** On the Dev Tunnel phone door, `CreateDevice` and `RenewTunnelAccess` (exact paths)
+  are open; everything else needs a valid Dev Tunnel device header (a Tailscale device's does not
+  count), else `Unauthenticated`; device-admin methods stay `Forbidden` (PA-12).
+  `RenewTunnelAccess` is not open on the other doors.
+- **PA-14** Phone access for a Dev Tunnel: the phone port is added to the server's tunnel with
+  `devtunnel port create <id> -p <port>` when `devtunnel port list` has no URL for it; a `manage`
+  token from `devtunnel token <id> --scopes manage` is traded for the port's own `connect` token
+  (`GET /tunnels/<id>/ports/<port>?tokenScopes=connect`, `Authorization: Tunnel <manage>`, on the
+  global host for `<name>` or `<cluster>.rel.tunnels.api.visualstudio.com` for `<id>.<cluster>`),
+  scope `port`. If that fails, a tunnel-wide connect token is returned only when the caller allows
+  it, scope `tunnel` with the reason; otherwise `Unavailable` naming the reason.
