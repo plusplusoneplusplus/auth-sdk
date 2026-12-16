@@ -8,6 +8,10 @@
 //!   `CreateDevice` is open without it.
 //! - [`Door::PairingPort`]: the loopback port that SSH one-time keys may forward
 //!   to. It serves `CreateDevice` and nothing else.
+//! - [`Door::TunnelPhone`]: the loopback port Dev Tunnel phones reach through
+//!   their own tunnel port. `CreateDevice` and `RenewTunnelAccess` (which prove
+//!   themselves in the request body) are open; everything else needs a paired
+//!   Dev Tunnel phone's `<device id> <device secret>`.
 //!
 //! Phones never reach the device-admin methods (opening pairing windows,
 //! listing or forgetting devices), even with a valid device secret: a phone
@@ -20,6 +24,8 @@ use std::path::Path;
 const SERVICE: &str = "coc.v1.serverservice";
 /// The one method open without a device secret: it proves itself with the pairing secret.
 pub const CREATE_DEVICE_PATH: &str = "/rpc/coc.v1.ServerService/CreateDevice";
+/// Open on the Dev Tunnel phone door: the device id and secret are in the body.
+pub const RENEW_TUNNEL_ACCESS_PATH: &str = "/rpc/coc.v1.ServerService/RenewTunnelAccess";
 /// Methods only the desktop may call (lower case, compared case-insensitively).
 const ADMIN_METHODS: [&str; 4] = ["createpairing", "deletepairing", "listdevices", "deletedevice"];
 
@@ -28,6 +34,7 @@ const ADMIN_METHODS: [&str; 4] = ["createpairing", "deletepairing", "listdevices
 pub enum Door {
     Tailnet,
     PairingPort,
+    TunnelPhone,
 }
 
 /// What the gate decided.
@@ -108,11 +115,15 @@ fn is_create_device(path: &str) -> bool {
 /// Decides requests on the phone-facing doors of one server.
 pub struct PhoneGate {
     tailscale: DeviceCheck,
+    tunnel: DeviceCheck,
 }
 
 impl PhoneGate {
     pub fn new(data_dir: &Path) -> Self {
-        Self { tailscale: DeviceCheck::new(data_dir, PairingMode::Tailscale) }
+        Self {
+            tailscale: DeviceCheck::new(data_dir, PairingMode::Tailscale),
+            tunnel: DeviceCheck::new(data_dir, PairingMode::Tunnel),
+        }
     }
 
     /// `path` is the raw request target; `header` the `X-Coc-Device` value.
@@ -126,6 +137,11 @@ impl PhoneGate {
             Door::Tailnet if is_create_device(path) => Verdict::Allow,
             Door::Tailnet if self.tailscale.check(header) => Verdict::Allow,
             Door::Tailnet => Verdict::Unauthenticated,
+            Door::TunnelPhone if is_create_device(path) || path == RENEW_TUNNEL_ACCESS_PATH => {
+                Verdict::Allow
+            }
+            Door::TunnelPhone if self.tunnel.check(header) => Verdict::Allow,
+            Door::TunnelPhone => Verdict::Unauthenticated,
         }
     }
 }

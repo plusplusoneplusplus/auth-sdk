@@ -76,8 +76,8 @@ export declare class NativePairings {
 }
 
 /**
- * Decides requests that came through a phone-facing door: `door` is `tailnet`
- * or `pairing`; the answer is `allow`, `unauthenticated` or `forbidden`.
+ * Decides requests that came through a phone-facing door: `door` is `tailnet`,
+ * `pairing` or `tunnel`; the answer is `allow`, `unauthenticated` or `forbidden`.
  */
 export declare class NativePhoneGate {
   constructor(dataDir: string)
@@ -196,10 +196,25 @@ export interface MicrosoftToken {
 }
 
 /**
+ * Make sure the phone port is on this server's tunnel and mint a connect token
+ * limited to it (see `auth::pairing::tunnel::mint_phone_access`). Runs off the JS thread.
+ */
+export declare function mintPhoneTunnelAccess(options: PhoneAccessOptions): Promise<NativePhoneTunnelAccess>
+
+/**
  * Find the Dev Tunnel sharing this server and mint a connect token with the
  * `devtunnel` CLI's own sign-in. Runs off the JS thread.
  */
 export declare function mintTunnelAccess(options: TunnelAccessOptions): Promise<NativeTunnelAccess>
+
+export interface NativePhoneTunnelAccess {
+  url: string
+  token: string
+  expiresAtMs: number
+  /** `port` or `tunnel`. */
+  scope: string
+  fallbackReason?: string
+}
 
 export interface NativeTunnelAccess {
   url: string
@@ -229,6 +244,18 @@ export interface PairingOptions {
   hostKeyDir: string
   /** Default 10 minutes. */
   windowMs?: number
+}
+
+export interface PhoneAccessOptions {
+  dataDir: string
+  /** The CoC server's own port (finds the tunnel). */
+  port: number
+  /** The loopback port phones reach through the tunnel. */
+  phonePort: number
+  /** Hand out a tunnel-wide token when a port token can't be minted. Default false. */
+  allowTunnelFallback?: boolean
+  /** Default: the process environment. */
+  env?: Record<string, string>
 }
 
 export interface SshPairingWindow {

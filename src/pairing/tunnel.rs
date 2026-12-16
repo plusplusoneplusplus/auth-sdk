@@ -327,3 +327,157 @@ pub fn mint_tunnel_access(deps: &TunnelDeps<'_>) -> Result<TunnelAccess> {
     let expires_at_ms = jwt_expiry_ms(&token).unwrap_or(deps.now_ms + 3_600_000);
     Ok(TunnelAccess { url: tunnel.url, token, expires_at_ms })
 }
+
+/// How far a phone's Dev Tunnel token reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenScope {
+    /// Only the phone port: the relay refuses it on every other port of the tunnel.
+    Port,
+    /// Every port of the tunnel (the fallback when a port token can't be minted).
+    Tunnel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhoneTunnelAccess {
+    /// The phone port's tunnel URL.
+    pub url: String,
+    pub token: String,
+    pub expires_at_ms: u64,
+    pub scope: TokenScope,
+    /// Why the token is tunnel-wide, when it is.
+    pub fallback_reason: Option<String>,
+}
+
+/// Mints a port-scoped `connect` token: `(tunnel id, port, manage token) -> token`.
+pub type PortTokenFetcher<'a> =
+    dyn Fn(&str, u16, &str) -> std::result::Result<String, String> + Send + Sync + 'a;
+
+const TUNNELS_API: &str = "https://global.rel.tunnels.api.visualstudio.com";
+const TUNNELS_API_VERSION: &str = "2023-09-27-preview";
+
+/// The management API URL of one port: `<name>` goes to the global host,
+/// `<id>.<cluster>` to that cluster's host.
+pub fn port_api_url(tunnel_id: &str, port: u16) -> String {
+    let base = match tunnel_id.split_once('.') {
+        Some((id, cluster)) if !id.is_empty() && !cluster.is_empty() => {
+            (format!("https://{cluster}.rel.tunnels.api.visualstudio.com"), id)
+        }
+        _ => (TUNNELS_API.to_owned(), tunnel_id),
+    };
+    format!(
+        "{}/tunnels/{}/ports/{port}?tokenScopes=connect&api-version={TUNNELS_API_VERSION}",
+        base.0, base.1
+    )
+}
+
+/// `GET /tunnels/{id}/ports/{port}?tokenScopes=connect` with `Authorization: Tunnel <manage token>`;
+/// the port's `accessTokens.connect` is restricted to that port.
+pub fn fetch_port_connect_token(
+    tunnel_id: &str,
+    port: u16,
+    manage_token: &str,
+) -> std::result::Result<String, String> {
+    let url = port_api_url(tunnel_id, port);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    runtime.block_on(async move {
+        let response = reqwest::Client::new()
+            .get(&url)
+            .header("Authorization", format!("Tunnel {manage_token}"))
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|e| format!("port token request failed: {e}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!("port token request: HTTP {}", status.as_u16()));
+        }
+        let body: serde_json::Value =
+            response.json().await.map_err(|e| format!("port token reply: {e}"))?;
+        body.pointer("/accessTokens/connect")
+            .and_then(|v| v.as_str())
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| "the port reply carried no connect token".to_owned())
+    })
+}
+
+/// Find this server's tunnel (by `deps.port`), make sure `phone_port` is one of its
+/// ports, and mint a token for phones that reaches only that port. If the port token
+/// can't be had and `allow_tunnel_fallback` is set, a tunnel-wide connect token is
+/// returned instead, marked [`TokenScope::Tunnel`] with the reason.
+pub fn mint_phone_access(
+    deps: &TunnelDeps<'_>,
+    phone_port: u16,
+    fetch: &PortTokenFetcher<'_>,
+    allow_tunnel_fallback: bool,
+) -> Result<PhoneTunnelAccess> {
+    let tunnel = find_hosted_tunnel(deps).ok_or_else(|| {
+        PairingError::precondition(
+            "No Dev Tunnel is sharing this server. Host one with `coc-serve-loop --tunnel-id <id>`, `devtunnel host <id>`, or the desktop app's Dev Tunnel menu, then try again.",
+        )
+    })?;
+    let cli = deps.cli.as_deref().ok_or_else(|| {
+        PairingError::precondition("the devtunnel CLI is not installed on this server")
+    })?;
+    let id = tunnel.tunnel_id.as_str();
+    let port = phone_port.to_string();
+    let listed = |run: &Runner| {
+        let (ok, out) = run(cli, &["port", "list", id]);
+        if ok {
+            tunnel_url_for_port(&out, phone_port)
+        } else {
+            None
+        }
+    };
+    let url = match listed(deps.run) {
+        Some(url) => url,
+        None => {
+            let (ok, out) = (deps.run)(cli, &["port", "create", id, "-p", &port]);
+            if !ok && !out.to_ascii_lowercase().contains("already") {
+                return Err(PairingError::unavailable(format!(
+                    "devtunnel port create failed: {}",
+                    out.trim()
+                )));
+            }
+            listed(deps.run).ok_or_else(|| {
+                PairingError::unavailable(format!(
+                    "the tunnel has no URL for the phone port {phone_port}"
+                ))
+            })?
+        }
+    };
+    let (ok, out) = (deps.run)(cli, &["token", id, "--scopes", "manage"]);
+    let port_token = if !ok {
+        Err(format!("devtunnel token --scopes manage failed: {}", out.trim()))
+    } else {
+        match find_jwt(&out) {
+            Some(manage) => fetch(id, phone_port, &manage),
+            None => Err("devtunnel token printed no manage token".to_owned()),
+        }
+    };
+    match port_token {
+        Ok(token) => Ok(PhoneTunnelAccess {
+            url,
+            expires_at_ms: jwt_expiry_ms(&token).unwrap_or(deps.now_ms + 3_600_000),
+            token,
+            scope: TokenScope::Port,
+            fallback_reason: None,
+        }),
+        Err(reason) if allow_tunnel_fallback => {
+            let access = mint_tunnel_access(deps)?;
+            Ok(PhoneTunnelAccess {
+                url,
+                token: access.token,
+                expires_at_ms: access.expires_at_ms,
+                scope: TokenScope::Tunnel,
+                fallback_reason: Some(reason),
+            })
+        }
+        Err(reason) => Err(PairingError::unavailable(format!(
+            "could not mint a token for the phone port: {reason}"
+        ))),
+    }
+}

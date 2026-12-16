@@ -39,17 +39,19 @@ export function decodePairingError(error: unknown): never {
 }
 
 type PairingBindings = Pick<typeof Bindings,
-    'NativePairings' | 'NativeDeviceCheck' | 'NativePhoneGate' | 'isTailnetAddress' | 'hasPairedDevices' | 'mintTunnelAccess'>;
+    'NativePairings' | 'NativeDeviceCheck' | 'NativePhoneGate' | 'isTailnetAddress' | 'hasPairedDevices' | 'mintTunnelAccess'
+    | 'mintPhoneTunnelAccess'>;
 
 export function loadNativePairing(): PairingBindings {
     const addon = loadNativeAddon() as Partial<PairingBindings>;
-    const { NativePairings, NativeDeviceCheck, NativePhoneGate, isTailnetAddress, hasPairedDevices, mintTunnelAccess } = addon;
+    const { NativePairings, NativeDeviceCheck, NativePhoneGate, isTailnetAddress, hasPairedDevices, mintTunnelAccess, mintPhoneTunnelAccess } = addon;
     if (typeof NativePairings !== 'function' || typeof NativeDeviceCheck !== 'function'
         || typeof NativePhoneGate !== 'function' || typeof isTailnetAddress !== 'function'
-        || typeof hasPairedDevices !== 'function' || typeof mintTunnelAccess !== 'function') {
+        || typeof hasPairedDevices !== 'function' || typeof mintTunnelAccess !== 'function'
+        || typeof mintPhoneTunnelAccess !== 'function') {
         throw new NativeAddonLoadError(`auth-sdk: missing phone pairing capability. ${REBUILD_HINT}`);
     }
-    return { NativePairings, NativeDeviceCheck, NativePhoneGate, isTailnetAddress, hasPairedDevices, mintTunnelAccess };
+    return { NativePairings, NativeDeviceCheck, NativePhoneGate, isTailnetAddress, hasPairedDevices, mintTunnelAccess, mintPhoneTunnelAccess };
 }
 
 const call = <T>(fn: () => T): T => {
@@ -112,14 +114,16 @@ export function createDeviceCheck(dataDir: string, mode: PairingMode): (header: 
     return header => check.check(header);
 }
 
-/** A phone-facing door: the tailnet, or the loopback port SSH one-time keys forward to. */
-export type PhoneDoor = 'tailnet' | 'pairing';
+/** A phone-facing door: the tailnet, the loopback port SSH one-time keys forward to, or the Dev Tunnel phone port. */
+export type PhoneDoor = 'tailnet' | 'pairing' | 'tunnel';
 export type PhoneGateVerdict = 'allow' | 'unauthenticated' | 'forbidden';
 
 /**
  * Decides requests that came through a phone-facing door. Tailnet: CreateDevice
  * is open, the rest needs a paired Tailscale phone's `X-Coc-Device`. Pairing
- * port: CreateDevice only. Device-admin methods are forbidden on every door.
+ * port: CreateDevice only. Tunnel: CreateDevice and RenewTunnelAccess are open,
+ * the rest needs a paired Dev Tunnel phone's `X-Coc-Device`. Device-admin
+ * methods are forbidden on every door.
  */
 export function createPhoneGate(dataDir: string): (door: PhoneDoor, path: string, header: string | undefined) => PhoneGateVerdict {
     const { NativePhoneGate } = loadNativePairing();
@@ -145,6 +149,22 @@ export function hasPairedDevices(dataDir: string, mode: PairingMode): boolean {
 export async function mintTunnelAccess(options: Bindings.TunnelAccessOptions): Promise<TunnelAccess> {
     try {
         return await loadNativePairing().mintTunnelAccess(options);
+    } catch (error) {
+        return decodePairingError(error);
+    }
+}
+
+export type PhoneTunnelAccess = Readonly<Bindings.NativePhoneTunnelAccess> & { readonly scope: 'port' | 'tunnel' };
+
+/**
+ * Make sure `phonePort` is a port of the tunnel sharing this server and mint a
+ * connect token the relay accepts only on that port. With `allowTunnelFallback`,
+ * a tunnel-wide token comes back (scope `tunnel`, with the reason) when a port
+ * token can't be minted.
+ */
+export async function mintPhoneTunnelAccess(options: Bindings.PhoneAccessOptions): Promise<PhoneTunnelAccess> {
+    try {
+        return await loadNativePairing().mintPhoneTunnelAccess(options) as PhoneTunnelAccess;
     } catch (error) {
         return decodePairingError(error);
     }

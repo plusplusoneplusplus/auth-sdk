@@ -244,6 +244,8 @@ fn jwt() -> String {
 
 struct Cli {
     calls: Mutex<Vec<Vec<String>>>,
+    /// Ports added with `devtunnel port create`.
+    created: Mutex<Vec<String>>,
 }
 
 impl Cli {
@@ -251,7 +253,18 @@ impl Cli {
         self.calls.lock().unwrap().push(args.iter().map(|s| s.to_string()).collect());
         match args {
             ["port", "list", id] => {
-                (true, if *id == "box-coc" { PORT_LIST.to_owned() } else { "no ports".to_owned() })
+                if *id != "box-coc" {
+                    return (true, "no ports".to_owned());
+                }
+                let mut out = PORT_LIST.to_owned();
+                for p in self.created.lock().unwrap().iter() {
+                    out.push_str(&format!("{p}  http  https://k0n84s8w-{p}.usw2.devtunnels.ms/\n"));
+                }
+                (true, out)
+            }
+            ["port", "create", "box-coc", "-p", p] => {
+                self.created.lock().unwrap().push(p.to_string());
+                (true, format!("Created port {p}"))
             }
             ["token", id, ..] => (true, format!("Token tunnel ID: {id}\nToken: {}\n", jwt())),
             _ => (false, "unexpected".to_owned()),
@@ -268,7 +281,7 @@ fn with_deps<T>(
     processes: Vec<Vec<&str>>,
     f: impl FnOnce(&TunnelDeps<'_>, &Cli) -> T,
 ) -> T {
-    let cli = Arc::new(Cli { calls: Mutex::new(Vec::new()) });
+    let cli = Arc::new(Cli { calls: Mutex::new(Vec::new()), created: Mutex::new(Vec::new()) });
     let c = cli.clone();
     let run = move |p: &Path, a: &[&str]| c.run(p, a);
     let procs: Vec<Vec<String>> =
@@ -519,4 +532,122 @@ fn the_phone_gate_lets_paired_phones_in_but_never_to_device_admin() {
         gate.check(Door::PairingPort, "/rpc/coc.v1.ServerService/CreateDevice/x", None),
         Verdict::Forbidden
     );
+}
+
+#[test]
+// spec: PA-13
+fn the_tunnel_phone_door_lets_only_paired_tunnel_phones_in() {
+    use gate::{Door, PhoneGate, Verdict};
+    let env = Env::new();
+    let pairings = env.pairings();
+    let t = pairings.open(PairingMode::Tunnel, 4000).unwrap();
+    let phone = pairings.claim(&t.secret, "p", None, 4000).unwrap();
+    let s = pairings.open(PairingMode::Tailscale, 4000).unwrap();
+    let tail = pairings.claim(&s.secret, "t", None, 4000).unwrap();
+    let gate = PhoneGate::new(&env.data_dir());
+    let header = format!("{} {}", phone.device.id, phone.device_secret);
+    let other = "/rpc/coc.v1.ProcessService/ListProcesses";
+    assert_eq!(
+        gate.check(Door::TunnelPhone, "/rpc/coc.v1.ServerService/CreateDevice", None),
+        Verdict::Allow
+    );
+    assert_eq!(
+        gate.check(Door::TunnelPhone, "/rpc/coc.v1.ServerService/RenewTunnelAccess", None),
+        Verdict::Allow
+    );
+    assert_eq!(gate.check(Door::TunnelPhone, other, None), Verdict::Unauthenticated);
+    assert_eq!(gate.check(Door::TunnelPhone, other, Some(&header)), Verdict::Allow);
+    assert_eq!(
+        gate.check(
+            Door::TunnelPhone,
+            other,
+            Some(&format!("{} {}", tail.device.id, tail.device_secret))
+        ),
+        Verdict::Unauthenticated,
+        "a Tailscale phone is not a tunnel phone"
+    );
+    assert_eq!(
+        gate.check(Door::TunnelPhone, "/rpc/coc.v1.ServerService/CreatePairing", Some(&header)),
+        Verdict::Forbidden
+    );
+    assert_eq!(
+        gate.check(Door::Tailnet, "/rpc/coc.v1.ServerService/RenewTunnelAccess", None),
+        Verdict::Unauthenticated
+    );
+    assert_eq!(
+        gate.check(Door::PairingPort, "/rpc/coc.v1.ServerService/RenewTunnelAccess", None),
+        Verdict::Forbidden
+    );
+}
+
+#[test]
+// spec: PA-14
+fn port_api_urls_follow_the_tunnel_id() {
+    assert_eq!(
+        port_api_url("box-coc", 4002),
+        "https://global.rel.tunnels.api.visualstudio.com/tunnels/box-coc/ports/4002?tokenScopes=connect&api-version=2023-09-27-preview"
+    );
+    assert_eq!(
+        port_api_url("k0n84s8w.usw2", 4002),
+        "https://usw2.rel.tunnels.api.visualstudio.com/tunnels/k0n84s8w/ports/4002?tokenScopes=connect&api-version=2023-09-27-preview"
+    );
+}
+
+#[test]
+// spec: PA-14
+fn phone_access_adds_the_phone_port_and_mints_a_port_token() {
+    let dir = tempfile::tempdir().unwrap();
+    with_deps(dir.path(), &[("COC_DEVTUNNEL_ID", "box-coc")], vec![], |deps, cli| {
+        let seen = Mutex::new(Vec::new());
+        let fetch = |id: &str, port: u16, manage: &str| {
+            seen.lock().unwrap().push((id.to_owned(), port, manage.to_owned()));
+            Ok::<_, String>(jwt())
+        };
+        let access = mint_phone_access(deps, 4002, &fetch, false).unwrap();
+        assert_eq!(access.url, "https://k0n84s8w-4002.usw2.devtunnels.ms");
+        assert_eq!(access.scope, TokenScope::Port);
+        assert_eq!(access.expires_at_ms, 1_765_670_400_000);
+        assert_eq!(seen.lock().unwrap().clone(), vec![("box-coc".to_owned(), 4002, jwt())]);
+        let calls = cli.calls();
+        assert!(calls.contains(&vec![
+            "port".into(),
+            "create".into(),
+            "box-coc".into(),
+            "-p".into(),
+            "4002".into()
+        ]));
+        assert!(calls.contains(&vec![
+            "token".into(),
+            "box-coc".into(),
+            "--scopes".into(),
+            "manage".into()
+        ]));
+        // The port is there now: a second mint doesn't create it again.
+        mint_phone_access(deps, 4002, &fetch, false).unwrap();
+        assert_eq!(
+            cli.calls()
+                .iter()
+                .filter(|c| c[..2] == ["port".to_owned(), "create".to_owned()])
+                .count(),
+            1
+        );
+    });
+}
+
+#[test]
+// spec: PA-14
+fn phone_access_falls_back_to_a_tunnel_token_only_when_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    with_deps(dir.path(), &[("COC_DEVTUNNEL_ID", "box-coc")], vec![], |deps, _| {
+        let refuse =
+            |_: &str, _: u16, _: &str| Err::<String, _>("port token request: HTTP 403".to_owned());
+        let err = mint_phone_access(deps, 4002, &refuse, false).unwrap_err();
+        assert_eq!(err.kind, PairingErrorKind::Unavailable);
+        assert!(err.message.contains("HTTP 403"));
+        let access = mint_phone_access(deps, 4002, &refuse, true).unwrap();
+        assert_eq!(access.scope, TokenScope::Tunnel);
+        assert_eq!(access.url, "https://k0n84s8w-4002.usw2.devtunnels.ms");
+        assert_eq!(access.token, jwt());
+        assert_eq!(access.fallback_reason.as_deref(), Some("port token request: HTTP 403"));
+    });
 }
