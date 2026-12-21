@@ -1,6 +1,6 @@
 # auth-sdk
 
-Standalone Rust crate (`auth`) providing an authentication library and CLI. It has no Node dependency or application policy. Build with `cargo build --locked`; library-only consumers set `default-features = false` to drop the CLI. Not yet on crates.io: depend on it by git tag, for example `auth = { git = "https://github.com/plusplusoneplusplus/auth-sdk", tag = "v0.2.0", default-features = false }`.
+Standalone Rust crate (`auth`) providing an authentication library and CLI. It has no Node dependency or application policy. Build with `cargo build --locked`; library-only consumers set `default-features = false` to drop the CLI. Not yet on crates.io: depend on it by git tag, for example `auth = { git = "https://github.com/plusplusoneplusplus/auth-sdk", tag = "v0.1.0", default-features = false }`.
 
 | Module | Purpose |
 |--------|---------|
@@ -19,21 +19,17 @@ New vendors get their own module on top of `oauth`, not a shared options object.
 
 ## Contracts
 
-**Microsoft.** Construction does no I/O. No inferred sources, client IDs, targets, ambient tokens, or fallbacks. OAuth requires an explicit tenant UUID, a matching verified object ID, and scopes including `openid profile offline_access`. Azure CLI takes either an explicit account/tenant/subscription or `selection: 'active-account'`, which pins the active account on first use and returns `AccountMismatch` if it changes; it never runs `az login` or changes CLI state. Sign-in verifies ID-token signature, issuer, audience, tenant, and object ID; the browser callback binds `127.0.0.1` and accepts only `http://localhost:<port>/`. Token access never starts interactive sign-in.
+The spec holds the exact rules. In short:
 
-Lifecycle: a token is usable while `expiresAt > now + margin` (default 60 s). `never` allows the initial noninteractive acquisition but no renewal (`RefreshDisabled`). `invalidate()` clears caches, `deleteCredentials()` deletes the stored OAuth credential (not the server grant), `dispose()` cancels work. Concurrent matching operations share results; cancelling one waiter does not cancel another provider.
+- **Nothing is inferred.** Construction does no I/O. Callers name the source, client ID, tenant and scopes, and there is no fallback to ambient tokens or another account. A changed account is an error (`AccountMismatch`).
+- **Token access never signs in.** Interactive sign-in is a separate call. Tokens refresh within a margin of expiry, unless the caller asks for `never`. Concurrent matching requests share one refresh.
+- **Microsoft.** Browser or device sign-in with verified ID tokens, or the Azure CLI's account, whose state is never changed.
+- **GitHub.** Imports a named Copilot CLI or `gh` credential without refreshing or storing it. `GitHubDeviceSignIn` runs the device flow for the caller's own client ID and returns the token without storing it.
+- **Claude.** Reads an explicit credentials file, else `~/.claude/.credentials.json`, else the macOS Keychain. A rotated token is saved back to the same source before it is returned; if the save fails, it is not returned.
+- **Storage.** Credentials live in the OS store (Windows Credential Manager, macOS Keychain, Linux Secret Service), never in plain text. A locked store fails. Callers supply one private coordination directory for lock files.
+- **Pairing.** A pairing window is short and used once. SSH keys may only forward to the app's loopback port, and device secrets are stored as hashes.
 
-**GitHub.** The host resolves the config path (including `COPILOT_HOME`). Lookup: `authTokens[host:login:github].token`, `authTokens[host:login].token`, `copilotTokens[host:login]`. Only an absent or empty file token allows OS lookup (Windows Credential Manager or macOS Keychain service `copilot-cli`); Linux is file-only. `gh auth token --hostname --user` runs with token env vars removed. 10 s deadline, 16 KiB output cap. Imports never log in, refresh, or persist.
-
-`GitHubDeviceSignIn` runs the device flow against `https://<host>/login/device/code` with the caller's client ID (scopes empty for GitHub Apps). It only accepts a verification URI on the same host, honours `slow_down`, and returns the token without storing it. Callers that persist it use `AuthSdkCredentialStore` with a key from `credential_key(&[...])`.
-
-**Claude.** Sources in order: an explicit credentials file (exclusive when set, e.g. `$CLAUDE_CREDENTIALS_FILE`), `~/.claude/.credentials.json`, then macOS Keychain `Claude Code-credentials` via `/usr/bin/security`. `acquire_token` pins the source, takes its advisory lock, re-reads, and refreshes only if still within the 5-minute margin (or `force_refresh`). Rotated tokens are saved to the same source before being returned; Keychain failures never redirect to a file, sibling JSON keys survive, and an external token replacement returns `AccountMismatch`. A failed save never returns the rotated token. External writers such as the Claude CLI do not share the lock.
-
-**Storage.** `AuthSdkCredentialStore` enforces `auth-sdk:v1:<64 hex>` keys over OS stores (Windows Credential Manager, macOS Keychain, Linux Secret Service). No plaintext fallback; locked or denied stores fail without prompting. Callers supply a private local coordination directory (Unix mode excludes group/other; Windows needs a private ACL) and must use one stable spelling across processes. OS credential transactions in progress are non-preemptible, so disposal waits for them.
-
-**Pairing.** A window lasts 10 minutes by default and is used once. SSH windows add a one-time Ed25519 key that may only forward to `127.0.0.1:<port>` and is removed on claim, close, expiry or restart; the phone's own key replaces it with the same restriction. `<data dir>/devices.json` (mode 0600) stores device secrets as sha256 only. Dev Tunnel tokens come from the `devtunnel` CLI's own sign-in (`devtunnel token <id> --scopes connect`). See [`spec/pairing.md`](spec/pairing.md).
-
-Registrations, consent, and per-resource access (Graph, Teams MCP, IC3, ADO, Kusto) are the caller's responsibility.
+App registrations, consent and access to each resource (Graph, IC3, ADO and so on) are the caller's responsibility.
 
 ## CLI
 
