@@ -1,14 +1,18 @@
 //! Read-only import of explicitly selected CLI credentials, not GitHub identity verification,
-//! and device-flow sign-in for callers that own their OAuth app.
+//! device-flow sign-in for callers that own their OAuth app, and a store that keeps user
+//! tokens and renews the ones that expire.
 
 mod config;
 mod signin;
 #[cfg(test)]
 mod tests;
+mod tokens;
+mod vault;
 #[cfg(any(windows, test))]
 mod windows;
 
 pub use signin::{GitHubDeviceSignIn, GitHubDeviceSignInOptions, GitHubToken};
+pub use tokens::{GitHubAccessToken, GitHubTokenStore, GitHubTokenStoreOptions};
 
 use crate::{
     contracts::{checkpoint, fail},

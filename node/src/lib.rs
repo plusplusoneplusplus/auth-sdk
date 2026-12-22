@@ -27,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 
 mod claude;
 mod github;
+mod github_tokens;
 pub mod pairing;
 mod refresh;
 

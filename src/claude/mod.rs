@@ -1,6 +1,6 @@
 mod credentials;
-mod keychain;
-mod persist;
+pub(crate) mod keychain;
+pub(crate) mod persist;
 mod provider;
 mod refresh;
 

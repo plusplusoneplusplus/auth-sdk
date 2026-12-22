@@ -12,6 +12,7 @@ Code that changes a rule must change the spec in the same pull request.
 | [device.md](device.md) | `DV` | RFC 8628 device authorization polling |
 | [callback.md](callback.md) | `CB` | Loopback sign-in callback and PKCE |
 | [oauth.md](oauth.md) | `OA` | Token endpoint responses: error mapping and field limits |
+| [github.md](github.md) | `GH` | GitHub user tokens: renewal, records and where they are kept |
 | [pairing.md](pairing.md) | `PA` | Phone pairing windows, paired devices, SSH keys and Dev Tunnel tokens |
 
 ## How rules are checked

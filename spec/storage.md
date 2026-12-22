@@ -40,7 +40,8 @@ CI unnoticed; a deliberate change needs a new version prefix and a migration.
 ## OS stores
 
 - **ST-6** Credentials are stored only in the OS store (Windows Credential Manager, macOS
-  Keychain, Linux Secret Service). There is no plaintext fallback. A locked or denied store
+  Keychain, Linux Secret Service). There is no plaintext fallback, except the file a caller
+  names for GitHub user tokens (GH-4). A locked or denied store
   fails with `StorageLocked` or `StorageDenied` without prompting; an unavailable one with
   `StorageUnavailable`.
 

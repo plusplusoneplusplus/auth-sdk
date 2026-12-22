@@ -1,7 +1,7 @@
 //! GitHub OAuth device-flow sign-in (OAuth apps and GitHub Apps).
 //!
-//! Returns the token to the caller; persistence is the caller's choice (for
-//! example [`crate::AuthSdkCredentialStore`] with [`crate::credential_key`]).
+//! Returns the token to the caller; persistence is the caller's choice.
+//! [`super::GitHubTokenStore`] keeps it and renews it before it expires.
 
 use super::normalize_host;
 use crate::oauth::{
@@ -40,14 +40,35 @@ impl GitHubDeviceSignInOptions {
     }
 }
 
-/// A GitHub user token from the device flow.
+/// A GitHub user token: from the device flow, or one the user pasted.
+#[derive(Clone)]
 pub struct GitHubToken {
+    pub host: String,
+    /// The app that issued the token. Renewal needs it; `None` for pasted tokens.
+    pub client_id: Option<String>,
     pub access_token: Secret,
     /// Epoch milliseconds; `None` for tokens that do not expire.
     pub expires_at: Option<u64>,
     pub refresh_token: Option<Secret>,
+    /// Epoch milliseconds; `None` when GitHub does not say.
+    pub refresh_token_expires_at: Option<u64>,
     /// Space-separated scopes GitHub granted, when it says.
     pub scopes: Option<String>,
+}
+
+impl GitHubToken {
+    /// A token with no known expiry and nothing to renew it with.
+    pub fn plain(host: &str, access_token: Secret) -> Result<Self> {
+        Ok(Self {
+            host: normalize_host(host)?,
+            client_id: None,
+            access_token,
+            expires_at: None,
+            refresh_token: None,
+            refresh_token_expires_at: None,
+            scopes: None,
+        })
+    }
 }
 
 pub struct GitHubDeviceSignIn {
@@ -109,10 +130,14 @@ impl GitHubDeviceSignIn {
         )
         .await?;
         let now = self.clock.now_ms();
+        let absolute = |seconds| auth_core::absolute_expiry(now, seconds);
         Ok(GitHubToken {
+            host: self.host.clone(),
+            client_id: Some(self.client_id.clone()),
             access_token: response.access_token,
-            expires_at: response.expires_in.map(|s| now.saturating_add(s.saturating_mul(1000))),
+            expires_at: response.expires_in.map(absolute),
             refresh_token: response.refresh_token,
+            refresh_token_expires_at: response.refresh_token_expires_in.map(absolute),
             scopes: response.scope,
         })
     }

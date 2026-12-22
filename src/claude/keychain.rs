@@ -4,7 +4,7 @@ use tokio_util::sync::CancellationToken;
 
 /// Claude's shared store needs the same macOS access identity as its CLI reader.
 #[async_trait]
-pub(super) trait ClaudeStore: Send + Sync {
+pub(crate) trait ClaudeStore: Send + Sync {
     async fn read(&self, account: &str) -> Result<Option<Secret>>;
     async fn write(&self, account: &str, value: &Secret) -> Result<()>;
     fn validate_write(&self, _account: &str, _value: &Secret) -> Result<()> {
@@ -43,18 +43,27 @@ pub(super) fn store(
 }
 
 #[cfg(target_os = "macos")]
-pub(super) mod macos {
+pub(crate) mod macos {
     use super::*;
     use crate::{AuthError, ErrorCode};
     use std::time::Duration;
     use tokio::process::Command;
 
-    pub(in super::super) struct SecurityStore {
+    pub(crate) struct SecurityStore {
         pub service: String,
         pub keychain: Option<String>,
         pub cancel: CancellationToken,
         pub deadline: tokio::time::Instant,
     }
+
+    /// `security` exits with the low byte of the Security framework's status.
+    fn failure(code: Option<i32>) -> AuthError {
+        AuthError::new(match code {
+            Some(36) => ErrorCode::StorageLocked, // errSecInteractionNotAllowed
+            _ => ErrorCode::StorageDenied,
+        })
+    }
+    const NOT_FOUND: Option<i32> = Some(44); // errSecItemNotFound
 
     fn write_input(
         service: &str,
@@ -96,6 +105,34 @@ pub(super) mod macos {
         Ok(Secret::new(input.to_string()))
     }
 
+    impl SecurityStore {
+        /// The command's output, or `None` when the item does not exist.
+        async fn run(&self, mut command: Command) -> Result<Option<Secret>> {
+            if let Some(keychain) = &self.keychain {
+                command.arg(keychain);
+            }
+            let work = crate::process::run_status(command, 1024 * 1024, None);
+            let (status, output) = tokio::select! {
+                biased;
+                _ = self.cancel.cancelled() => return Err(AuthError::new(ErrorCode::Cancelled)),
+                result = tokio::time::timeout_at(self.deadline, work) =>
+                    result.map_err(|_| AuthError::new(ErrorCode::TimedOut))??,
+            };
+            match status.code() {
+                Some(0) => Ok(Some(output)),
+                code if code == NOT_FOUND => Ok(None),
+                code => Err(failure(code)),
+            }
+        }
+
+        /// Deleting an item that does not exist succeeds.
+        pub async fn delete(&self, account: &str) -> Result<()> {
+            let mut command = Command::new("/usr/bin/security");
+            command.args(["delete-generic-password", "-s", &self.service, "-a", account]);
+            self.run(command).await.map(|_| ())
+        }
+    }
+
     #[async_trait]
     impl ClaudeStore for SecurityStore {
         fn validate_write(&self, account: &str, value: &Secret) -> Result<()> {
@@ -104,20 +141,7 @@ pub(super) mod macos {
         async fn read(&self, account: &str) -> Result<Option<Secret>> {
             let mut command = Command::new("/usr/bin/security");
             command.args(["find-generic-password", "-s", &self.service, "-a", account, "-w"]);
-            if let Some(keychain) = &self.keychain {
-                command.arg(keychain);
-            }
-            let work = crate::process::run(command, 1024 * 1024);
-            let (success, value) = tokio::select! {
-                biased;
-                _ = self.cancel.cancelled() => return Err(AuthError::new(ErrorCode::Cancelled)),
-                result = tokio::time::timeout_at(self.deadline, work) =>
-                    result.map_err(|_| AuthError::new(ErrorCode::TimedOut))??,
-            };
-            if !success {
-                return Err(AuthError::new(ErrorCode::StorageDenied));
-            }
-            Ok(Some(Secret::new(value.expose().trim().to_owned())))
+            Ok(self.run(command).await?.map(|value| Secret::new(value.expose().trim().to_owned())))
         }
 
         async fn write(&self, account: &str, value: &Secret) -> Result<()> {
