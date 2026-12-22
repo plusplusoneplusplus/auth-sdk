@@ -16,26 +16,15 @@
 //! Phones never reach the device-admin methods (opening pairing windows,
 //! listing or forgetting devices), even with a valid device secret: a phone
 //! that leaks must not be able to pair more phones or hide itself.
+//!
+//! Which paths are open, refused or need a device is decided by the proved
+//! [`auth_core::pairing::access`]; this module only checks the device secret.
 
 use super::{DeviceCheck, PairingMode};
+pub use auth_core::pairing::Door;
+use auth_core::pairing::{access, Access};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
-
-const SERVICE: &str = "coc.v1.serverservice";
-/// The one method open without a device secret: it proves itself with the pairing secret.
-pub const CREATE_DEVICE_PATH: &str = "/rpc/coc.v1.ServerService/CreateDevice";
-/// Open on the Dev Tunnel phone door: the device id and secret are in the body.
-pub const RENEW_TUNNEL_ACCESS_PATH: &str = "/rpc/coc.v1.ServerService/RenewTunnelAccess";
-/// Methods only the desktop may call (lower case, compared case-insensitively).
-const ADMIN_METHODS: [&str; 4] = ["createpairing", "deletepairing", "listdevices", "deletedevice"];
-
-/// Which phone-facing door a request came through.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Door {
-    Tailnet,
-    PairingPort,
-    TunnelPhone,
-}
 
 /// What the gate decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,49 +58,6 @@ fn is_tailnet_v6(ip: Ipv6Addr) -> bool {
     s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
 }
 
-/// Decode `%XX` escapes; anything malformed is kept as written.
-fn percent_decode(path: &str) -> String {
-    let bytes = path.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
-                out.push(hi * 16 + lo);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex(b: u8) -> Option<u8> {
-    (b as char).to_digit(16).map(|d| d as u8)
-}
-
-/// The request path without its query, decoded, with empty segments dropped.
-fn segments(path: &str) -> Vec<String> {
-    let path = path.split(['?', '#']).next().unwrap_or("");
-    percent_decode(path).split('/').filter(|s| !s.is_empty()).map(str::to_owned).collect()
-}
-
-/// True when `path` names a device-admin method, however it is spelled.
-pub fn is_admin_method(path: &str) -> bool {
-    let parts = segments(path);
-    // Any spelling that ends in `<service>/<method>` counts, whatever prefix the router accepts.
-    parts.windows(2).any(|w| {
-        w[0].eq_ignore_ascii_case(SERVICE)
-            && ADMIN_METHODS.iter().any(|m| w[1].eq_ignore_ascii_case(m))
-    })
-}
-
-fn is_create_device(path: &str) -> bool {
-    path == CREATE_DEVICE_PATH
-}
-
 /// Decides requests on the phone-facing doors of one server.
 pub struct PhoneGate {
     tailscale: DeviceCheck,
@@ -128,20 +74,20 @@ impl PhoneGate {
 
     /// `path` is the raw request target; `header` the `X-Coc-Device` value.
     pub fn check(&self, door: Door, path: &str, header: Option<&str>) -> Verdict {
-        if is_admin_method(path) {
-            return Verdict::Forbidden;
-        }
-        match door {
-            Door::PairingPort if is_create_device(path) => Verdict::Allow,
-            Door::PairingPort => Verdict::Forbidden,
-            Door::Tailnet if is_create_device(path) => Verdict::Allow,
-            Door::Tailnet if self.tailscale.check(header) => Verdict::Allow,
-            Door::Tailnet => Verdict::Unauthenticated,
-            Door::TunnelPhone if is_create_device(path) || path == RENEW_TUNNEL_ACCESS_PATH => {
-                Verdict::Allow
+        match access(door, path.as_bytes()) {
+            Access::Never => Verdict::Forbidden,
+            Access::Open => Verdict::Allow,
+            Access::NeedsDevice => {
+                let paired = match door {
+                    Door::TunnelPhone => self.tunnel.check(header),
+                    Door::Tailnet | Door::PairingPort => self.tailscale.check(header),
+                };
+                if paired {
+                    Verdict::Allow
+                } else {
+                    Verdict::Unauthenticated
+                }
             }
-            Door::TunnelPhone if self.tunnel.check(header) => Verdict::Allow,
-            Door::TunnelPhone => Verdict::Unauthenticated,
         }
     }
 }

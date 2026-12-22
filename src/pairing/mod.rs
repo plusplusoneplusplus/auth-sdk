@@ -23,12 +23,14 @@ pub use ssh::{
     BootstrapKey,
 };
 
+pub use auth_core::pairing::{FAILURE_PERIOD_MS, MAX_FAILED_CLAIMS};
+use auth_core::{pairing::Failures, same_hash};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -39,9 +41,6 @@ const BOOTSTRAP_TAG: &str = "coc-pairing-";
 const DEVICE_TAG: &str = "coc-device-";
 /// Default pairing window: 3 minutes, long enough to scan, short enough to leak little.
 pub const DEFAULT_WINDOW_MS: u64 = 3 * 60_000;
-/// Wrong pairing codes tolerated per [`FAILURE_PERIOD_MS`] before every claim is refused.
-pub const MAX_FAILED_CLAIMS: usize = 10;
-pub const FAILURE_PERIOD_MS: u64 = 60_000;
 
 /// Why a pairing call failed. `kind` maps onto an RPC status code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,18 +185,13 @@ fn random_id(prefix: &str) -> String {
     format!("{prefix}{}", buf.iter().map(|b| format!("{b:02x}")).collect::<String>())
 }
 
-/// Constant-time equality of two equal-length byte strings (hashes).
-fn same_bytes(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
 fn same_secret(a: &str, b: &str) -> bool {
-    same_bytes(sha256_hex(a).as_bytes(), sha256_hex(b).as_bytes())
+    same_hash(sha256_hex(a).as_bytes(), sha256_hex(b).as_bytes())
 }
 
 /// Matches `secret` against a stored sha256 hex hash, in constant time.
 pub fn secret_matches(secret_hash: &str, secret: &str) -> bool {
-    same_bytes(secret_hash.as_bytes(), sha256_hex(secret).as_bytes())
+    same_hash(secret_hash.as_bytes(), sha256_hex(secret).as_bytes())
 }
 
 pub(crate) fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
@@ -269,8 +263,8 @@ pub fn has_devices(data_dir: &Path, mode: PairingMode) -> bool {
 pub struct Pairings {
     config: PairingConfig,
     windows: Mutex<HashMap<String, Window>>,
-    /// When recent wrong pairing codes were tried (newest last).
-    failures: Mutex<VecDeque<u64>>,
+    /// Recent wrong pairing codes.
+    failures: Mutex<Failures>,
 }
 
 impl Pairings {
@@ -281,7 +275,7 @@ impl Pairings {
                 lines.into_iter().filter(|l| !l.contains(&format!(" {BOOTSTRAP_TAG}"))).collect()
             });
         }
-        Self { config, windows: Mutex::new(HashMap::new()), failures: Mutex::new(VecDeque::new()) }
+        Self { config, windows: Mutex::new(HashMap::new()), failures: Mutex::new(Failures::new()) }
     }
 
     fn now(&self) -> u64 {
@@ -368,10 +362,7 @@ impl Pairings {
     fn find_window(&self, windows: &HashMap<String, Window>, secret: &str) -> Result<String> {
         let now = self.now();
         let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
-        while failures.front().is_some_and(|at| now.saturating_sub(*at) >= FAILURE_PERIOD_MS) {
-            failures.pop_front();
-        }
-        if failures.len() >= MAX_FAILED_CLAIMS {
+        if !failures.may_try(now) {
             return Err(PairingError::new(
                 PairingErrorKind::Unavailable,
                 "too many wrong pairing codes; try again in a minute",
@@ -380,7 +371,7 @@ impl Pairings {
         match windows.values().find(|w| same_secret(&w.secret, secret)) {
             Some(w) => Ok(w.id.clone()),
             None => {
-                failures.push_back(now);
+                failures.failed(now);
                 Err(PairingError::new(
                     PairingErrorKind::PermissionDenied,
                     "pairing code is unknown or expired",

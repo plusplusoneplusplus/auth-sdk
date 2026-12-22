@@ -117,12 +117,14 @@ pub(crate) async fn verify(
 /// OIDC Core 3.1.3.7 (3): reject a token that also names audiences we do not trust.
 /// `jsonwebtoken` accepts any overlap, so the exact check lives here (spec ID-5).
 fn only_audience(aud: &serde_json::Value, client_id: &str) -> bool {
-    let audiences: Option<Vec<&str>> = match aud {
-        serde_json::Value::String(aud) => Some(vec![aud.as_str()]),
-        serde_json::Value::Array(auds) => auds.iter().map(serde_json::Value::as_str).collect(),
+    let audiences: Option<Vec<&[u8]>> = match aud {
+        serde_json::Value::String(aud) => Some(vec![aud.as_bytes()]),
+        serde_json::Value::Array(auds) => {
+            auds.iter().map(|aud| aud.as_str().map(str::as_bytes)).collect()
+        }
         _ => None,
     };
-    audiences.is_some_and(|audiences| auth_core::only_audience(&audiences, client_id))
+    audiences.is_some_and(|audiences| auth_core::only_audience(&audiences, client_id.as_bytes()))
 }
 
 #[cfg(test)]
