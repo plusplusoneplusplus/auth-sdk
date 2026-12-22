@@ -1,5 +1,6 @@
-//! Concrete cases for each function; `proofs.rs` covers all inputs within bounds.
+//! Concrete cases for each function; the `ensures` clauses are proved for all inputs.
 use super::*;
+use crate::pairing::*;
 
 #[test]
 fn expiry_edges() {
@@ -63,5 +64,73 @@ fn length_prefixed_layout() {
     assert_eq!(
         encoded,
         [&[0, 0, 0, 0, 0, 0, 0, 1, 255][..], &[0, 0, 0, 0, 0, 0, 0, 2, 241, 128]].concat()
+    );
+}
+
+#[test]
+fn audience_edges() {
+    assert!(only_audience(&[b"app"], b"app"));
+    assert!(!only_audience(&[b"app", b"app"], b"app"));
+    assert!(!only_audience(&[b"App"], b"app"));
+    assert!(!only_audience(&[], b"app"));
+}
+
+#[test]
+fn hashes_compare_whole() {
+    assert!(same_hash(b"abc", b"abc"));
+    assert!(!same_hash(b"abc", b"abd") && !same_hash(b"abc", b"bbc") && !same_hash(b"abc", b"ab"));
+}
+
+// spec: PA-9
+#[test]
+fn wrong_codes_run_out_and_come_back() {
+    let mut failures = Failures::new();
+    for i in 0..10 {
+        assert!(failures.may_try(1_000 + i));
+        failures.failed(1_000 + i);
+    }
+    assert!(!failures.may_try(1_009));
+    assert!(!failures.may_try(60_999));
+    assert!(failures.may_try(61_000));
+    failures.failed(61_000);
+    assert!(!failures.may_try(61_000));
+}
+
+// spec: PA-12
+#[test]
+fn admin_methods_are_refused_however_spelled() {
+    for path in [
+        "/rpc/coc.v1.ServerService/CreatePairing",
+        "/rpc//COC.V1.serverservice/%43reatePairing?x",
+        "/rpc/coc.v1.ServerService%2fListDevices",
+        "/rpc/coc.v1.ServerService/./DeleteDevice",
+        "/rpc/coc.v1.ServerService/x/../DeletePairing",
+        "/rpc/coc.v1.ServerService/%2e/DeletePairing/",
+        r"/rpc\coc.v1.ServerService\CreatePairing",
+        "/rpc/coc.v1.ServerService/%5cCreatePairing#x",
+    ] {
+        for door in [Door::Tailnet, Door::PairingPort, Door::TunnelPhone] {
+            assert_eq!(access(door, path.as_bytes()), Access::Never, "{path}");
+        }
+    }
+}
+
+// spec: PA-11, PA-13
+#[test]
+fn doors_open_only_their_own_paths() {
+    let create = b"/rpc/coc.v1.ServerService/CreateDevice";
+    let renew = b"/rpc/coc.v1.ServerService/RenewTunnelAccess";
+    let chat = b"/rpc/coc.v1.ChatService/ListDevices?next=/coc.v1.ServerService/ListDevices";
+    for door in [Door::Tailnet, Door::PairingPort, Door::TunnelPhone] {
+        assert_eq!(access(door, create), Access::Open);
+    }
+    assert_eq!(access(Door::TunnelPhone, renew), Access::Open);
+    assert_eq!(access(Door::Tailnet, renew), Access::NeedsDevice);
+    assert_eq!(access(Door::PairingPort, renew), Access::Never);
+    assert_eq!(access(Door::Tailnet, chat), Access::NeedsDevice);
+    assert_eq!(access(Door::PairingPort, chat), Access::Never);
+    assert_eq!(
+        access(Door::Tailnet, b"/rpc/coc.v1.ServerService/CreateDevice/"),
+        Access::NeedsDevice
     );
 }

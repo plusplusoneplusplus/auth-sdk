@@ -57,23 +57,23 @@ jobs:
           cargo install cargo-audit --locked
           cargo audit
 
-  kani:
-    timeout-minutes: 30
-    # Proves auth-core (spec/README.md, "Proved core"). About 5 minutes.
+  proofs:
+    # Proves auth-core with Verus (spec/README.md, "Proved core"). About a minute.
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: model-checking/kani-github-action@v1
-        with:
-          args: -p auth-core
+      - run: scripts/verus.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   ci:
     # The single required check.
     if: always()
-    needs: [check, audit, kani]
+    needs: [check, audit, proofs]
     runs-on: ubuntu-latest
     steps:
       - name: All jobs passed
         run: |
           [ "${{ needs.check.result }}" = success ] && [ "${{ needs.audit.result }}" = success ] \
-            && [ "${{ needs.kani.result }}" = success ]
+            && [ "${{ needs.proofs.result }}" = success ]

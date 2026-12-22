@@ -44,8 +44,8 @@ A CoC server pairs phones by QR code. A pairing window hands the phone a one-tim
   that exact path is allowed; everything else is `Forbidden`.
 - **PA-12** The device-admin methods (`CreatePairing`, `DeletePairing`, `ListDevices`,
   `DeleteDevice` of `coc.v1.ServerService`) are `Forbidden` on every phone door, with or without
-  a device secret, however the path is spelled (case, `%XX` escapes, extra slashes, prefix,
-  query).
+  a device secret, however the path is spelled (case, `%XX` escapes, extra slashes,
+  backslashes, `.` and `..` segments, prefix, query).
 - **PA-13** On the Dev Tunnel phone door, `CreateDevice` and `RenewTunnelAccess` (exact paths)
   are open; everything else needs a valid Dev Tunnel device header (a Tailscale device's does not
   count), else `Unauthenticated`; device-admin methods stay `Forbidden` (PA-12).
