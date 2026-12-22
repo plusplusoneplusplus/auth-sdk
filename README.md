@@ -6,7 +6,7 @@ Standalone Rust crate (`auth`) providing an authentication library and CLI. It h
 |--------|---------|
 | `auth::oauth` | Vendor-neutral OAuth: refresh exchange, RFC 8628 device authorization, bounded HTTP transport, advisory-lock coordination |
 | `auth::microsoft` | Microsoft OAuth (public, US Gov, China clouds), browser/device sign-in, Azure CLI acquisition |
-| `auth::github` | Device-flow sign-in for a caller-owned OAuth app or GitHub App; reads an explicitly selected Copilot CLI or GitHub CLI credential |
+| `auth::github` | Device-flow sign-in for a caller-owned OAuth app or GitHub App; keeps user tokens and renews expiring ones; reads an explicitly selected Copilot CLI or GitHub CLI credential |
 | `auth::claude` | Reads, refreshes, and persists Claude Code OAuth credentials |
 | `auth::pairing` | CoC phone pairing: QR pairing windows, paired devices, SSH one-time keys, per-request device check, Dev Tunnel connect tokens |
 | `contracts`, `storage` | Shared `Account`, `Token`, `Secret`, `Clock`, `AuthError`; `CredentialStore`, `OsCredentialStore`, `AuthSdkCredentialStore` |
@@ -24,9 +24,9 @@ The spec holds the exact rules. In short:
 - **Nothing is inferred.** Construction does no I/O. Callers name the source, client ID, tenant and scopes, and there is no fallback to ambient tokens or another account. A changed account is an error (`AccountMismatch`).
 - **Token access never signs in.** Interactive sign-in is a separate call. Tokens refresh within a margin of expiry, unless the caller asks for `never`. Concurrent matching requests share one refresh.
 - **Microsoft.** Browser or device sign-in with verified ID tokens, or the Azure CLI's account, whose state is never changed.
-- **GitHub.** Imports a named Copilot CLI or `gh` credential without refreshing or storing it. `GitHubDeviceSignIn` runs the device flow for the caller's own client ID and returns the token without storing it.
+- **GitHub.** Imports a named Copilot CLI or `gh` credential without refreshing or storing it. `GitHubDeviceSignIn` runs the device flow for the caller's own client ID. `GitHubTokenStore` keeps the tokens and renews them before they expire.
 - **Claude.** Reads an explicit credentials file, else `~/.claude/.credentials.json`, else the macOS Keychain. A rotated token is saved back to the same source before it is returned; if the save fails, it is not returned.
-- **Storage.** Credentials live in the OS store (Windows Credential Manager, macOS Keychain, Linux Secret Service), never in plain text. A locked store fails. Callers supply one private coordination directory for lock files.
+- **Storage.** Credentials live in the OS store (Windows Credential Manager, macOS Keychain, Linux Secret Service), never in plain text. A locked store fails. The one exception is `GitHubTokenStore`, for servers without an OS store: the caller names an owner-only file for tokens the OS store does not take. Callers supply one private coordination directory for lock files.
 - **Pairing.** A pairing window is short and used once. SSH keys may only forward to the app's loopback port, and device secrets are stored as hashes.
 
 App registrations, consent and access to each resource (Graph, IC3, ADO and so on) are the caller's responsibility.
@@ -79,7 +79,7 @@ cargo test --locked --no-default-features
 scripts/ci.sh   # everything CI runs
 ```
 
-Tests use fake clocks, synthetic OAuth/JWKS, fake CLIs, and isolated stores. The ignored `isolated_os_store_fixture` and `isolated_macos_cli_keychain_fixture` tests touch real OS stores and run explicitly in CI.
+Tests use fake clocks, synthetic OAuth/JWKS, fake CLIs, and isolated stores. The ignored `isolated_os_store_fixture*` and `isolated_macos_cli_keychain_fixture` tests touch real OS stores and run explicitly in CI.
 
 ## License
 

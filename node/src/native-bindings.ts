@@ -28,6 +28,25 @@ export declare class NativeGitHubCredentialRequest {
   cancel(): void
 }
 
+/** One sign-in: `begin`, `wait`, then `saveTo`. */
+export declare class NativeGitHubDeviceSignIn {
+  constructor(options: GitHubDeviceSignInOptions)
+  begin(): Promise<GitHubDeviceCode>
+  wait(): Promise<GitHubGrant>
+  /** Stores the granted token, with what renews it, under `id`. */
+  saveTo(store: NativeGitHubTokenStore, id: string): Promise<undefined>
+  cancel(): void
+}
+
+export declare class NativeGitHubTokenStore {
+  constructor(options: GitHubTokenStoreOptions)
+  token(id: string): Promise<GitHubAccessToken>
+  /** Stores a token the user pasted, or one another tool issued. */
+  save(id: string, host: string, token: string): Promise<void>
+  delete(id: string): Promise<void>
+  moveToOsStore(): Promise<number>
+}
+
 /** Exchange only: no account discovery, credential store or token cache. */
 export declare class NativeMicrosoftOAuthRefreshRequest {
   constructor(options: MicrosoftOAuthRefreshOptions, timeoutMs?: number | undefined | null)
@@ -107,6 +126,12 @@ export interface ClaudeCredentialSnapshot {
   rateLimitTier?: string
 }
 
+export interface GitHubAccessToken {
+  token: string
+  /** Epoch milliseconds; absent for tokens that do not expire. */
+  expiresAt?: number
+}
+
 export interface GitHubAccount {
   host: string
   login: string
@@ -116,6 +141,35 @@ export interface GitHubCredentialSnapshot {
   host: string
   login: string
   token: string
+}
+
+export interface GitHubDeviceCode {
+  userCode: string
+  verificationUri: string
+  expiresAt: number
+}
+
+export interface GitHubDeviceSignInOptions {
+  host: string
+  clientId: string
+  scopes: Array<string>
+}
+
+/** What GitHub granted. The refresh token, if any, is not here. */
+export interface GitHubGrant {
+  token: string
+  scopes: Array<string>
+}
+
+export interface GitHubTokenStoreOptions {
+  /** Keeps apps, and data directories of one app, apart in the shared OS store. */
+  namespace: string
+  /** JSON file for the tokens the OS store does not hold. */
+  file: string
+  /** Existing owner-only directory, the same for every process sharing the tokens. */
+  coordinationDirectory: string
+  /** Prefer the OS store (Keychain, Credential Manager, Secret Service). */
+  osStore: boolean
 }
 
 /** True when a phone paired with `mode` is in `<dataDir>/devices.json`. */

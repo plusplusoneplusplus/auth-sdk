@@ -1,5 +1,5 @@
 use crate::{contracts::fail, AuthError, ErrorCode, Result, Secret};
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
@@ -111,10 +111,20 @@ pub(crate) async fn run(command: Command, limit: u64) -> Result<(bool, Secret)> 
 
 /// Secret input travels through a pipe, never process arguments or a file.
 pub(crate) async fn run_with_input(
-    mut command: Command,
+    command: Command,
     limit: u64,
     input: Option<&Secret>,
 ) -> Result<(bool, Secret)> {
+    let (status, output) = run_status(command, limit, input).await?;
+    Ok((status.success(), output))
+}
+
+/// [`run_with_input`] for callers that tell failures apart by exit code.
+pub(crate) async fn run_status(
+    mut command: Command,
+    limit: u64,
+    input: Option<&Secret>,
+) -> Result<(ExitStatus, Secret)> {
     #[cfg(windows)]
     command.creation_flags(0x08000004);
     #[cfg(unix)]
@@ -157,7 +167,7 @@ pub(crate) async fn run_with_input(
     )?;
     let text =
         std::str::from_utf8(&out).map_err(|_| AuthError::new(ErrorCode::InvalidTokenResponse))?;
-    Ok((status.success(), Secret::new(text.to_owned())))
+    Ok((status, Secret::new(text.to_owned())))
 }
 
 #[cfg(all(test, unix))]

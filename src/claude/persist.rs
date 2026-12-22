@@ -63,7 +63,8 @@ pub(super) fn merge_fields(
     root
 }
 
-pub(super) fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
+/// Replaces `path` in one rename. The new file is owner-only.
+pub(crate) fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
     use std::io::Write;
 
     let dir = path.parent().unwrap_or(Path::new("."));
