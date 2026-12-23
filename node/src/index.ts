@@ -1,7 +1,7 @@
 /**
  * Node bindings for auth-sdk: Microsoft OAuth sign-in and token providers,
  * Microsoft refresh-token exchange, Claude credentials, GitHub credentials,
- * sign-in and stored tokens, and CoC phone pairing.
+ * sign-in and stored tokens, app secrets, and CoC phone pairing.
  *
  * The native code is the `auth-node` crate in this folder. A host addon that
  * links it hands its module over with {@link configureNativeAddon}; otherwise
@@ -10,6 +10,8 @@
 
 export { configureNativeAddon, NativeAddonLoadError, nativeBinaryName, nativeTriple } from './loader';
 export type { NativeAddon } from './loader';
+export { AppSecretStore, loadNativeAppSecrets } from './app-secrets';
+export type { AppSecretStoreOptions } from './app-secrets';
 export { acquireClaudeCredential, loadNativeClaudeAuth, ClaudeCredentialError } from './claude-auth';
 export type { ClaudeCredentialOptions, ClaudeCredentialSnapshot } from './claude-auth';
 export { loadNativeGitHubAuth, readGitHubCredential } from './github-auth';

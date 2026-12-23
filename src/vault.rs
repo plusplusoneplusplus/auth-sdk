@@ -1,4 +1,5 @@
-//! Where GitHub token records live: the OS store, or a file the caller names (spec GH-4 to GH-7).
+//! Where GitHub token and app secret records live: the OS store, or a file the caller names
+//! (spec GH-4 to GH-7, ST-7).
 
 use crate::{
     claude::persist::atomic_write, contracts::fail, oauth::CredentialLock, AuthError, ErrorCode,
@@ -10,23 +11,23 @@ use std::path::{Path, PathBuf};
 
 /// The OS credential store, as this module uses it. Async because macOS goes through a helper.
 #[async_trait]
-pub(super) trait OsStore: Send + Sync {
+pub(crate) trait OsStore: Send + Sync {
     async fn read(&self, key: &str) -> Result<Option<Secret>>;
     async fn write(&self, key: &str, value: &Secret) -> Result<()>;
     async fn delete(&self, key: &str) -> Result<()>;
 }
 
-const SERVICE: &str = "auth-sdk-github";
-
 /// macOS ties a Keychain item to the program that made it, so an updated or different Node
 /// binary would lose access. Apple's `security` tool owns the item instead, as `gh` does it.
-pub(super) struct SystemStore;
+pub(crate) struct SystemStore {
+    pub service: &'static str,
+}
 
 #[cfg(target_os = "macos")]
 impl SystemStore {
     fn security(&self) -> crate::claude::keychain::macos::SecurityStore {
         crate::claude::keychain::macos::SecurityStore {
-            service: SERVICE.into(),
+            service: self.service.into(),
             keychain: None,
             cancel: tokio_util::sync::CancellationToken::new(),
             deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
@@ -51,9 +52,11 @@ impl OsStore for SystemStore {
 #[cfg(not(target_os = "macos"))]
 impl SystemStore {
     async fn blocking<T: Send + 'static>(
+        &self,
         work: impl FnOnce(&dyn crate::CredentialStore) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        tokio::task::spawn_blocking(move || work(&crate::OsCredentialStore::new(SERVICE)))
+        let service = self.service;
+        tokio::task::spawn_blocking(move || work(&crate::OsCredentialStore::new(service)))
             .await
             .unwrap_or_else(|_| fail(ErrorCode::StorageFailed))
     }
@@ -64,19 +67,21 @@ impl SystemStore {
 impl OsStore for SystemStore {
     async fn read(&self, key: &str) -> Result<Option<Secret>> {
         let key = key.to_owned();
-        Self::blocking(move |store| store.read(&key)).await
+        self.blocking(move |store| store.read(&key)).await
     }
     async fn write(&self, key: &str, value: &Secret) -> Result<()> {
         let (key, value) = (key.to_owned(), value.clone());
-        Self::blocking(move |store| store.write(&key, &value)).await
+        self.blocking(move |store| store.write(&key, &value)).await
     }
     async fn delete(&self, key: &str) -> Result<()> {
         let key = key.to_owned();
-        Self::blocking(move |store| store.delete(&key)).await
+        self.blocking(move |store| store.delete(&key)).await
     }
 }
 
-pub(super) struct Vault {
+pub(crate) struct Vault {
+    /// First part of every key; keeps kinds of record apart.
+    pub kind: &'static str,
     pub namespace: String,
     pub file: PathBuf,
     pub coordination_dir: PathBuf,
@@ -86,7 +91,7 @@ pub(super) struct Vault {
 
 impl Vault {
     fn key(&self, id: &str) -> String {
-        crate::credential_key(&["github-user-token", &self.namespace, id])
+        crate::credential_key(&[self.kind, &self.namespace, id])
     }
 
     /// Serializes changes to one record. Take it before [`Self::put`] and [`Self::remove`].
@@ -186,6 +191,6 @@ impl Vault {
     }
 }
 
-pub(super) fn valid_path(path: &Path) -> bool {
+pub(crate) fn valid_path(path: &Path) -> bool {
     path.is_absolute() && path.file_name().is_some()
 }

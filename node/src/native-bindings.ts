@@ -7,6 +7,13 @@
  * resolves.
  */
 
+export declare class NativeAppSecretStore {
+  constructor(options: AppSecretStoreOptions)
+  read(id: string): Promise<string | null>
+  save(id: string, value: string): Promise<void>
+  delete(id: string): Promise<void>
+}
+
 /** One acquisition, one cancellation scope. No cached provider or token state. */
 export declare class NativeClaudeCredentialRequest {
   constructor(options: ClaudeCredentialOptions)
@@ -101,6 +108,17 @@ export declare class NativePairings {
 export declare class NativePhoneGate {
   constructor(dataDir: string)
   check(door: string, path: string, header?: string | undefined | null): string
+}
+
+export interface AppSecretStoreOptions {
+  /** Keeps apps, and data directories of one app, apart in the shared OS store. */
+  namespace: string
+  /** JSON file for the secrets the OS store does not hold. */
+  file: string
+  /** Existing owner-only directory, the same for every process sharing the secrets. */
+  coordinationDirectory: string
+  /** Prefer the OS store (Keychain, Credential Manager, Secret Service). */
+  osStore: boolean
 }
 
 export interface ClaimedPairedDevice {

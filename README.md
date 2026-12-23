@@ -9,7 +9,7 @@ Standalone Rust crate (`auth`) providing an authentication library and CLI. It h
 | `auth::github` | Device-flow sign-in for a caller-owned OAuth app or GitHub App; keeps user tokens and renews expiring ones; reads an explicitly selected Copilot CLI or GitHub CLI credential |
 | `auth::claude` | Reads, refreshes, and persists Claude Code OAuth credentials |
 | `auth::pairing` | CoC phone pairing: QR pairing windows, paired devices, SSH one-time keys, per-request device check, Dev Tunnel connect tokens |
-| `contracts`, `storage` | Shared `Account`, `Token`, `Secret`, `Clock`, `AuthError`; `CredentialStore`, `OsCredentialStore`, `AuthSdkCredentialStore` |
+| `contracts`, `storage` | Shared `Account`, `Token`, `Secret`, `Clock`, `AuthError`; `CredentialStore`, `OsCredentialStore`, `AuthSdkCredentialStore`, `AppSecretStore` |
 
 New vendors get their own module on top of `oauth`, not a shared options object.
 
@@ -26,7 +26,7 @@ The spec holds the exact rules. In short:
 - **Microsoft.** Browser or device sign-in with verified ID tokens, or the Azure CLI's account, whose state is never changed.
 - **GitHub.** Imports a named Copilot CLI or `gh` credential without refreshing or storing it. `GitHubDeviceSignIn` runs the device flow for the caller's own client ID. `GitHubTokenStore` keeps the tokens and renews them before they expire.
 - **Claude.** Reads an explicit credentials file, else `~/.claude/.credentials.json`, else the macOS Keychain. A rotated token is saved back to the same source before it is returned; if the save fails, it is not returned.
-- **Storage.** Credentials live in the OS store (Windows Credential Manager, macOS Keychain, Linux Secret Service), never in plain text. A locked store fails. The one exception is `GitHubTokenStore`, for servers without an OS store: the caller names an owner-only file for tokens the OS store does not take. Callers supply one private coordination directory for lock files.
+- **Storage.** Credentials live in the OS store (Windows Credential Manager, macOS Keychain, Linux Secret Service), never in plain text. A locked store fails. The exceptions are `GitHubTokenStore` and `AppSecretStore` (secrets of other services that the caller manages), for servers without an OS store: the caller names an owner-only file for what the OS store does not take. Callers supply one private coordination directory for lock files.
 - **Pairing.** A pairing window is short and used once. SSH keys may only forward to the app's loopback port, and device secrets are stored as hashes.
 
 App registrations, consent and access to each resource (Graph, IC3, ADO and so on) are the caller's responsibility.
@@ -58,7 +58,7 @@ Replace `device` with `browser` for a PKCE URL. Output is JSON Lines with secret
 
 `node/` holds the N-API bindings: the `auth-node` crate (Microsoft OAuth
 sign-in and token providers, refresh-token exchange, Claude and GitHub
-credentials, CoC phone pairing) and a TypeScript wrapper over it.
+credentials, app secrets, CoC phone pairing) and a TypeScript wrapper over it.
 
 ```sh
 cd node

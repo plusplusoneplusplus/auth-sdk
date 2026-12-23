@@ -7,7 +7,6 @@ mod signin;
 #[cfg(test)]
 mod tests;
 mod tokens;
-mod vault;
 #[cfg(any(windows, test))]
 mod windows;
 

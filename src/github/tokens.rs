@@ -1,16 +1,13 @@
 //! GitHub user tokens at rest, renewed before they expire (spec `GH`).
 
-use super::{
-    normalize_host,
-    vault::{valid_path, OsStore, SystemStore, Vault},
-    GitHubToken,
-};
+use super::{normalize_host, GitHubToken};
 use crate::{
     contracts::fail,
     oauth::{
         error_response, success_fields_valid, CredentialLock, DeviceTokenResponse, Form,
         HttpTransport, OAuthRefreshError, OAuthRefreshRejection, ReqwestTransport,
     },
+    vault::{valid_path, OsStore, SystemStore, Vault},
     AuthError, Clock, ErrorCode, Result, Secret, SystemClock,
 };
 use serde::{Deserialize, Serialize};
@@ -21,6 +18,7 @@ use tokio::time::Instant;
 const MARGIN_MS: u64 = 5 * 60 * 1000;
 /// Bounds one operation's wait for the lock and for GitHub.
 const TIMEOUT: Duration = Duration::from_secs(30);
+const SERVICE: &str = "auth-sdk-github";
 
 #[derive(Clone, Debug)]
 pub struct GitHubTokenStoreOptions {
@@ -160,7 +158,9 @@ fn parse_renewal(
 impl GitHubTokenStore {
     /// Validation only; no I/O.
     pub fn new(options: GitHubTokenStoreOptions) -> Result<Self> {
-        let os = options.os_store.then(|| Box::new(SystemStore) as Box<dyn OsStore>);
+        let os = options
+            .os_store
+            .then(|| Box::new(SystemStore { service: SERVICE }) as Box<dyn OsStore>);
         Self::with_dependencies(options, os, Arc::new(ReqwestTransport), Arc::new(SystemClock))
     }
 
@@ -177,6 +177,7 @@ impl GitHubTokenStore {
             return fail(ErrorCode::InvalidConfiguration);
         }
         let vault = Vault {
+            kind: "github-user-token",
             namespace: options.namespace,
             file: options.file,
             coordination_dir: options.coordination_dir,

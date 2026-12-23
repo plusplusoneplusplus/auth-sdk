@@ -25,6 +25,7 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+mod app_secrets;
 mod claude;
 mod github;
 mod github_tokens;
