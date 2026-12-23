@@ -678,6 +678,8 @@ async fn cancellation_timeout_disposal_prevent_publishing_and_initial_retry_is_a
     let c = CancellationToken::new();
     c.cancel();
     assert_eq!(code(p.get_token(false, &c).await), ErrorCode::Cancelled);
+    // The default timeout, so a slow machine still disposes first.
+    let p = f.provider(Refresh::Never, true);
     let c = CancellationToken::new();
     let (_, result) = tokio::join!(
         async {
