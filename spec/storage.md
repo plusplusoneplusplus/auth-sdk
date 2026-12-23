@@ -1,8 +1,8 @@
 # Storage: keys, records and locks (`ST`)
 
 Code: `src/storage.rs`, `src/microsoft/config.rs`, `src/microsoft/oauth.rs`,
-`src/oauth/coordination.rs`. Vectors: `src/microsoft/format_golden.rs`, `src/storage.rs` tests,
-`src/oauth/coordination.rs` tests.
+`src/oauth/coordination.rs`, `src/app_secrets.rs`. Vectors: `src/microsoft/format_golden.rs`, `src/storage.rs` tests,
+`src/oauth/coordination.rs` tests, `src/app_secrets.rs` tests.
 
 Stored formats outlive any one release. A change to a key, a record layout or a lock name
 makes every existing credential unreachable, which users see as being signed out. These
@@ -41,9 +41,19 @@ CI unnoticed; a deliberate change needs a new version prefix and a migration.
 
 - **ST-6** Credentials are stored only in the OS store (Windows Credential Manager, macOS
   Keychain, Linux Secret Service). There is no plaintext fallback, except the file a caller
-  names for GitHub user tokens (GH-4). A locked or denied store
+  names for GitHub user tokens (GH-4) and app secrets (ST-7). A locked or denied store
   fails with `StorageLocked` or `StorageDenied` without prompting; an unavailable one with
   `StorageUnavailable`.
+
+## App secrets
+
+`AppSecretStore` keeps secrets that another service issued and only the caller understands,
+such as a messaging network's tokens. auth-sdk neither checks nor renews them.
+
+- **ST-7** An app secret is stored as given, by the rules GH-4, GH-5 and GH-7, with OS store
+  service `auth-sdk-app` and key ST-1 over `["app-secret", namespace, id]`.
+- **ST-8** A secret is 1 to 2,560 bytes of UTF-8, what Windows Credential Manager holds, with no
+  control character. Any other is refused with `InvalidConfiguration`, as is an empty id.
 
 The Claude Code credential file and Keychain item are owned by the Claude CLI, not by
 auth-sdk; their write rules are in [claude-refresh.md](claude-refresh.md) (CL-6).
