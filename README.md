@@ -23,7 +23,7 @@ The spec holds the exact rules. In short:
 
 - **Nothing is inferred.** Construction does no I/O. Callers name the source, client ID, tenant and scopes, and there is no fallback to ambient tokens or another account. A changed account is an error (`AccountMismatch`).
 - **Token access never signs in.** Interactive sign-in is a separate call. Tokens refresh within a margin of expiry, unless the caller asks for `never`. Concurrent matching requests share one refresh.
-- **Microsoft.** Browser or device sign-in with verified ID tokens, or the Azure CLI's account, whose state is never changed.
+- **Microsoft.** Browser or device sign-in with verified ID tokens, for one tenant or, with the authority `common`, for any work, school or personal account, or the Azure CLI's account, whose state is never changed.
 - **GitHub.** Imports a named Copilot CLI or `gh` credential without refreshing or storing it. `GitHubDeviceSignIn` runs the device flow for the caller's own client ID. `GitHubTokenStore` keeps the tokens and renews them before they expire.
 - **Claude.** Reads an explicit credentials file, else `~/.claude/.credentials.json`, else the macOS Keychain. A rotated token is saved back to the same source before it is returned; if the save fails, it is not returned.
 - **Storage.** Credentials live in the OS store (Windows Credential Manager, macOS Keychain, Linux Secret Service), never in plain text. A locked store fails. The exceptions are `GitHubTokenStore` and `AppSecretStore` (secrets of other services that the caller manages), for servers without an OS store: the caller names an owner-only file for what the OS store does not take. Callers supply one private coordination directory for lock files.

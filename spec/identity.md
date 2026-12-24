@@ -26,8 +26,9 @@ Sources: [RFC 7515](https://www.rfc-editor.org/rfc/rfc7515) (JWS),
 
 ## Claims
 
-- **ID-4** `iss` must equal `<authority>/v2.0` exactly, where the authority is lowercased and
-  has no trailing slash. No trailing slash, case folding or v1 issuer is accepted.
+- **ID-4** `iss` must equal `https://<login host>/<tid>/v2.0` exactly, with the authority's login
+  host and the token's own `tid`, both lowercased. No trailing slash, case folding or v1 issuer
+  is accepted.
 - **ID-5** `aud` must be exactly the configured client ID: a string equal to it, or an array
   holding only it. A token that also names another audience is rejected (OIDC Core 3.1.3.7
   step 3). The JWT library accepts any overlap, so this check is done by auth-sdk itself.
@@ -36,8 +37,10 @@ Sources: [RFC 7515](https://www.rfc-editor.org/rfc/rfc7515) (JWS),
   whole seconds (`floor(now_ms / 1000)`). There is no skew allowance for expiry.
 - **ID-8** `iat` must be present and an integer, and both `iat` and `nbf` (when present) may be
   at most 60 seconds ahead of now. An old `iat` is not rejected.
-- **ID-9** `tid` must equal the tenant in the configured authority, ignoring ASCII case.
-  The authority is always a tenant GUID for sign-in, never `common` or `organizations`.
+- **ID-9** `tid` must be a GUID. When the authority names a tenant, `tid` must equal it, ignoring
+  ASCII case. The authority `common` takes an account of any tenant, personal accounts included,
+  and the account's tenant is then part of its identity. `organizations` and `consumers` are
+  not accepted for sign-in.
 - **ID-10** `oid` must be a GUID (8-4-4-4-12 hex). The returned account is `oid` and `tid`
   lowercased.
 - **ID-11** Interactive sign-in sends a fresh random `nonce`; the ID token's `nonce` must equal
@@ -47,7 +50,8 @@ Sources: [RFC 7515](https://www.rfc-editor.org/rfc/rfc7515) (JWS),
 
 - **ID-12** OpenID discovery is fetched from `<authority>/v2.0/.well-known/openid-configuration`
   and must return status 200 with `issuer`, `authorization_endpoint` and `token_endpoint`
-  equal to the values derived from the authority. `jwks_uri` must have the authority's origin,
+  equal to the values derived from the authority. For `common`, `issuer` holds the literal
+  `{tenantid}` in place of a tenant. `jwks_uri` must have the authority's origin,
   the path `/common/discovery/v2.0/keys` or `/<tenant>/discovery/v2.0/keys`, and no userinfo,
   query or fragment. Discovery can therefore never move a credential or key request to another
   host.

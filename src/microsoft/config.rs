@@ -8,7 +8,8 @@ use crate::{contracts::fail, Account, ErrorCode, Refresh, Result};
 #[derive(Clone, Debug)]
 pub struct OAuthOptions {
     pub namespace: String,
-    /// A tenant-specific Microsoft cloud authority, e.g. HTTPS login host / tenant UUID.
+    /// HTTPS Microsoft login host / tenant UUID, or `common` for work, school and personal
+    /// accounts of any tenant.
     pub authority: String,
     pub client_id: String,
     pub scopes: Vec<String>,
@@ -137,7 +138,7 @@ impl OAuthRefreshOptions {
 impl OAuthOptions {
     pub fn validate(&self) -> Result<()> {
         OAuthRefreshOptions::from(self).validate()?;
-        if !guid(&self.tenant())
+        if !(guid(&self.tenant()) || self.multi_tenant())
             || !text(&self.namespace, 256)
             || !text(&self.target, 2048)
             || !self.scopes.iter().any(|s| s == "openid")
@@ -159,6 +160,19 @@ impl OAuthOptions {
             .to_ascii_lowercase()
     }
 
+    /// Any account can sign in; which tenant it is of is only known afterwards.
+    pub(crate) fn multi_tenant(&self) -> bool {
+        // Three slashes: nothing between the host and the tenant.
+        self.tenant() == "common" && self.authority().matches('/').count() == 3
+    }
+
+    /// The issuer of ID tokens for accounts of `tenant` (spec ID-4).
+    pub(crate) fn issuer(&self, tenant: &str) -> String {
+        let authority = self.authority();
+        let host = authority.strip_suffix(&self.tenant()).unwrap_or_default();
+        format!("{host}{tenant}/v2.0")
+    }
+
     pub(crate) fn authority(&self) -> String {
         self.authority.trim_end_matches('/').to_ascii_lowercase()
     }
@@ -178,7 +192,12 @@ impl OAuthOptions {
     }
 
     pub(crate) fn account_valid(&self, account: &Account) -> bool {
-        guid(&account.id) && account.tenant.eq_ignore_ascii_case(&self.tenant())
+        guid(&account.id)
+            && if self.multi_tenant() {
+                guid(&account.tenant)
+            } else {
+                account.tenant.eq_ignore_ascii_case(&self.tenant())
+            }
     }
 }
 
