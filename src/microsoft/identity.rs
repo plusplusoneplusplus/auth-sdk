@@ -8,7 +8,6 @@ pub(crate) struct Metadata {
     pub authorize: String,
     pub token: String,
     pub device: String,
-    pub issuer: String,
     pub jwks: String,
 }
 
@@ -21,7 +20,9 @@ pub(crate) async fn metadata(http: &dyn HttpTransport, options: &OAuthOptions) -
     }
     let value: serde_json::Value = serde_json::from_str(response.body.expose())
         .map_err(|_| AuthError::new(ErrorCode::IdentityVerificationFailed))?;
-    let expected_issuer = format!("{authority}/v2.0");
+    // The shared document names no tenant, but this literal placeholder.
+    let tenant = if options.multi_tenant() { "{tenantid}".to_owned() } else { options.tenant() };
+    let expected_issuer = options.issuer(&tenant);
     let authorize = format!("{authority}/oauth2/v2.0/authorize");
     let token = super::OAuthRefreshOptions::from(options).token_endpoint();
     if value["issuer"].as_str() != Some(&expected_issuer)
@@ -51,7 +52,6 @@ pub(crate) async fn metadata(http: &dyn HttpTransport, options: &OAuthOptions) -
         authorize,
         token,
         device: format!("{authority}/oauth2/v2.0/devicecode"),
-        issuer: expected_issuer,
         jwks: jwks.to_owned(),
     })
 }
@@ -59,6 +59,7 @@ pub(crate) async fn metadata(http: &dyn HttpTransport, options: &OAuthOptions) -
 #[derive(Clone, Deserialize)]
 struct Claims {
     aud: serde_json::Value,
+    iss: String,
     azp: Option<String>,
     oid: String,
     tid: String,
@@ -94,7 +95,6 @@ pub(crate) async fn verify(
         .map_err(|_| AuthError::new(ErrorCode::IdentityVerificationFailed))?;
     let mut validation = Validation::new(Algorithm::RS256);
     validation.set_audience(&[options.client_id.as_str()]);
-    validation.set_issuer(&[metadata.issuer.as_str()]);
     validation.set_required_spec_claims(&["exp", "iat", "iss", "aud"]);
     // Use the same injectable clock as access-token expiry tests.
     validation.validate_exp = false;
@@ -104,7 +104,9 @@ pub(crate) async fn verify(
         .claims;
     if !auth_core::jwt_times_valid(claims.exp, claims.iat, claims.nbf, clock.now_ms())
         || !guid(&claims.oid)
-        || !claims.tid.eq_ignore_ascii_case(&options.tenant())
+        || !guid(&claims.tid)
+        || !(options.multi_tenant() || claims.tid.eq_ignore_ascii_case(&options.tenant()))
+        || claims.iss != options.issuer(&claims.tid.to_ascii_lowercase())
         || nonce.is_some_and(|n| claims.nonce.as_deref() != Some(n))
         || !only_audience(&claims.aud, &options.client_id)
         || claims.azp.as_ref().is_some_and(|azp| azp != &options.client_id)

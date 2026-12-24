@@ -130,11 +130,13 @@ impl HttpTransport for FakeHttp {
         let delay = *self.delay.lock().unwrap();
         tokio::time::sleep(delay).await;
         if url.ends_with("openid-configuration") {
-            let base = format!("https://login.microsoftonline.com/{TENANT}");
+            let base = url.strip_suffix("/v2.0/.well-known/openid-configuration").unwrap();
+            // Microsoft's document for every tenant has this literal placeholder.
+            let issuer = base.replace("/common", "/{tenantid}");
             return Ok(output(
                 200,
                 serde_json::json!({
-                    "issuer":format!("{base}/v2.0"),
+                    "issuer":format!("{issuer}/v2.0"),
                     "authorization_endpoint":format!("{base}/oauth2/v2.0/authorize"),
                     "token_endpoint":format!("{base}/oauth2/v2.0/token"),
                     "jwks_uri":"https://login.microsoftonline.com/common/discovery/v2.0/keys",
@@ -495,7 +497,8 @@ async fn construction_is_validation_only_and_rejects_unsafe_configuration() {
     for authority in [
         "http://login.microsoftonline.com/x",
         "https://attacker.example/x",
-        "https://login.microsoftonline.com/common",
+        "https://login.microsoftonline.com/organizations",
+        "https://login.microsoftonline.com/consumers",
         "https://login.microsoftonline.com/../common",
     ] {
         let mut options = f.oauth();
@@ -837,6 +840,38 @@ async fn device_pending_slow_down_and_bootstrap() {
     assert!(start.elapsed() >= Duration::from_secs(8));
     assert_eq!(result.account.id, ACCOUNT);
     assert_eq!(f.store.writes.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn common_authority_signs_in_and_renews_the_account_of_any_tenant() {
+    // spec: ID-4, ID-9, ID-12
+    const PERSONAL: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
+    let f = Fixture::new();
+    let mut options = f.oauth();
+    options.authority = "https://login.microsoftonline.com/common".into();
+    for tenant in [TENANT, PERSONAL] {
+        let claims = |tid: &str, of: &str| serde_json::json!({"tid":tid,"iss":format!("https://login.microsoftonline.com/{of}/v2.0")});
+        *f.http.claim_override.lock().unwrap() = Some(claims(tenant, tenant));
+        let signin = MicrosoftOAuthSignIn::with_dependencies(
+            options.clone(),
+            None,
+            Duration::from_secs(30),
+            f.deps.clone(),
+        )
+        .unwrap();
+        signin.begin_device().await.unwrap();
+        let account = signin.wait().await.unwrap().account;
+        assert_eq!((account.id.as_str(), account.tenant.as_str()), (ACCOUNT, tenant));
+
+        let source = MicrosoftTokenSource::OAuth { options: options.clone(), account };
+        let provider = ProviderOptions::new(source, Refresh::Auto);
+        let provider = MicrosoftTokenProvider::with_dependencies(provider, f.deps.clone()).unwrap();
+        let cancel = CancellationToken::new();
+        assert_eq!(provider.get_token(false, &cancel).await.unwrap().account.tenant, tenant);
+        // The same person's account in another tenant is another account.
+        *f.http.claim_override.lock().unwrap() = Some(claims(SUBSCRIPTION, SUBSCRIPTION));
+        assert_eq!(code(provider.get_token(true, &cancel).await), ErrorCode::AccountMismatch);
+    }
 }
 
 #[tokio::test(start_paused = true)]

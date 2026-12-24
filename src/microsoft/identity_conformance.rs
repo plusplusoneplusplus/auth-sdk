@@ -100,7 +100,6 @@ fn metadata() -> Metadata {
         authorize: format!("{base}/oauth2/v2.0/authorize"),
         token: format!("{base}/oauth2/v2.0/token"),
         device: format!("{base}/oauth2/v2.0/devicecode"),
-        issuer: format!("{base}/v2.0"),
         jwks: JWKS.into(),
     }
 }
@@ -298,6 +297,36 @@ async fn id_9_tenant_matches_configuration() {
     rejects("other tenant", &rs256(&with(json!({"tid":OTHER})))).await;
     rejects("missing tid", &rs256(&with(json!({"tid":null})))).await;
     rejects("common", &rs256(&with(json!({"tid":"common"})))).await;
+}
+
+#[tokio::test]
+async fn id_9_common_takes_any_tenant_that_issued_the_token() {
+    // spec: ID-4, ID-9
+    let mut options = options();
+    options.authority = "https://login.microsoftonline.com/common".into();
+    let options = &options;
+    let issued = |tid: &str, by: &str| {
+        let iss = format!("https://login.microsoftonline.com/{by}/v2.0");
+        let token = rs256(&with(json!({"tid":tid,"iss":iss})));
+        async move {
+            let jwks = Jwks(json!([keys().jwk]));
+            let clock = Fixed(NOW_S * 1000);
+            verify(&jwks, options, &metadata(), &token, Some("n-0S6"), &clock)
+                .await
+                .map(|account| account.tenant)
+                .map_err(|e| e.code)
+        }
+    };
+    for tenant in [TENANT, OTHER] {
+        assert_eq!(issued(tenant, tenant).await.as_deref(), Ok(tenant));
+    }
+    assert_eq!(issued(&OTHER.to_uppercase(), OTHER).await.as_deref(), Ok(OTHER));
+    for (tid, by) in
+        [(TENANT, OTHER), (OTHER, "common"), (OTHER, "{tenantid}"), ("common", "common")]
+    {
+        let failed = issued(tid, by).await;
+        assert_eq!(failed, Err(ErrorCode::IdentityVerificationFailed), "{tid} by {by}");
+    }
 }
 
 #[tokio::test]
